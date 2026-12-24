@@ -10,7 +10,8 @@
     "seo:indexnow": "node scripts/submit-indexnow.mjs",
     "lint": "eslint",
     "finno8:db": "tsx --env-file-if-exists=.env.local finno8/setup-db.ts",
-    "finno8:test": "vitest run finno8"
+    "finno8:seal": "tsx --env-file=.env.local finno8/seal-env.ts",
+    "finno8:test":"vitest run finno8"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.90.0",

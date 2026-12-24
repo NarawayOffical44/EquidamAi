@@ -20,7 +20,7 @@ const Target = z.object({ type: z.enum(["post", "comment"]), id: z.uuid() });
 const fail = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-export async function buildApp({ ipos, community, adminKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth }; adminKey?: string; logger?: boolean }) {
+export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth }; adminKey?: string; sealKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   // Mobile networks put many people behind one address, so the limits are generous.
@@ -36,6 +36,9 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
     if (!adminKey || !timingSafeEqual(digest(given), digest(adminKey))) throw fail(401, "Not allowed");
   };
   app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community }; });
+
+  // Public half of the key used by `npm run finno8:seal`.
+  app.get("/seal-key", async () => { if (!sealKey) throw fail(404, "No key"); return { key: sealKey }; });
 
   // Built once per change to the data. A phone that already has this version gets an empty 304.
   let built: { from: unknown; body: string; etag: string } | undefined;

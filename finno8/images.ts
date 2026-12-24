@@ -6,6 +6,8 @@ export type Images = { save: (postId: string, jpegBase64: string) => Promise<str
 
 /** Every Finno8 picture lives in this Cloudinary folder, and nothing outside it is touched. */
 const FOLDER = "IPO_Social_Network";
+/** The only way to name a picture. The key can reach the whole Cloudinary account, so anything but a post id, such as "../other", is refused. */
+const pathOf = (postId: string) => `${FOLDER}/${z.uuid().parse(postId)}`;
 
 /** Cloudinary's request signature: the parameters in alphabetical order followed by the secret. */
 export const sign = (params: Record<string, string>, secret: string) =>
@@ -23,10 +25,10 @@ export function cloudinary(o: { cloud: string; key: string; secret: string }, re
   };
   return {
     // overwrite=false: a retried upload keeps the first picture.
-    save: async (postId, jpeg) => z.object({ secure_url: z.url({ protocol: /^https$/ }) }).parse(await call("upload",
-      { public_id: `${FOLDER}/${postId}`, asset_folder: FOLDER, overwrite: "false", allowed_formats: "jpg" }, `data:image/jpeg;base64,${jpeg}`)).secure_url,
+    save: async (postId, jpeg) => z.object({ secure_url: z.url({ protocol: /^https$/ }).includes(`/${pathOf(postId)}.`) }).parse(await call("upload",
+      { public_id: pathOf(postId), asset_folder: FOLDER, overwrite: "false", allowed_formats: "jpg" }, `data:image/jpeg;base64,${jpeg}`)).secure_url,
     remove: async (postId) => {
-      const { result } = z.object({ result: z.string() }).parse(await call("destroy", { public_id: `${FOLDER}/${postId}`, invalidate: "true" }));
+      const { result } = z.object({ result: z.string() }).parse(await call("destroy", { public_id: pathOf(postId), invalidate: "true" }));
       if (result !== "ok" && result !== "not found") throw new Error(`Cloudinary destroy failed: ${result}`);
     },
   };

@@ -10,6 +10,9 @@ IPO data is one JSON file, `ipos.json`, in `FINNO8_DATA_DIR` (starts from `finno
 `PUT /finno8/api/v1/admin/ipos` with `{ "ipos": [...] }` adds or updates, `DELETE /finno8/api/v1/admin/ipos/:id` deletes.
 Run one server instance only, because each instance keeps its own copy.
 
+Everything under `/v1` needs a signed-in user, except the admin routes, which need the admin key.
+
 Accounts and posts use Postgres. Their tables live in a separate Postgres schema called `finno8`. It sets no cookies and shares no code with the rest of the site.
 
-Set `FINNO8_DATABASE_URL`, `FINNO8_AUTH_SECRET` and `FINNO8_ADMIN_KEY`, then run `npm run finno8:db` once. Tests: `npm run finno8:test`.
+Set `FINNO8_DATABASE_URL`, `FINNO8_AUTH_SECRET` and `FINNO8_ADMIN_KEY`, then run `npm run finno8:db` once.
+The live server reads them from `env.sealed.json`, encrypted with a key made from its `SUPABASE_SERVICE_ROLE_KEY`. After changing a setting, or that key, run `npm run finno8:seal` and commit the file. Tests: `npm run finno8:test`.

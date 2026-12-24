@@ -16,6 +16,10 @@ export const createAuth = (db: Db, o: { secret: string; baseURL: string }) => be
   basePath: "/auth",
   database: drizzleAdapter(db, { provider: "pg", schema }),
   emailAndPassword: { enabled: true, minPasswordLength: 8 },
+  // Stays signed in for six months, counted from the last day the app was used.
+  session: { expiresIn: 60 * 60 * 24 * 180 },
+  // Many phones share one mobile network address, so a burst of real sign-ups must get through; password guessing is still slowed.
+  rateLimit: { customRules: { "/sign-up/email": { window: 60, max: 30 }, "/sign-in/email": { window: 60, max: 20 } } },
   user: { deleteUser: { enabled: true } },
   databaseHooks: { user: {
     create: { before: async (u) => ({ data: { ...u, name: checkName(u.name) } }) },

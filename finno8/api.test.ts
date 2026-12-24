@@ -20,7 +20,8 @@ let app: Awaited<ReturnType<typeof buildApp>>;
 let asha: { token: string; id: string }, ben: { token: string; id: string };
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
-const call = async (method: Method, url: string, token?: string, payload?: object) => {
+/** Reads are made as Asha unless a token is given. */
+const call = async (method: Method, url: string, token = method === "GET" ? asha.token : undefined, payload?: object) => {
   const r = await app.inject({ method, url, ...(payload && { payload }), headers: token ? { authorization: `Bearer ${token}` } : {} });
   return { status: r.statusCode, json: r.body ? JSON.parse(r.body) : null };
 };
@@ -50,7 +51,12 @@ test("IPOs come back as collected, each with a logo file", async () => {
   expect(json.ipos.every((i: { logo: string }) => existsSync(`public${i.logo}`))).toBe(true);
 });
 
-test("writing needs a login", async () => {
+test("nothing can be read or written without a valid login", async () => {
+  const id = await newPost(asha.token);
+  for (const url of ["/v1/ipos", "/v1/posts", `/v1/posts/${id}`, `/v1/avatars/${asha.id}`, "/v1/blocks"]) {
+    expect((await app.inject({ url })).statusCode, url).toBe(401);
+    expect((await app.inject({ url, headers: { authorization: "Bearer made-up" } })).statusCode, url).toBe(401);
+  }
   expect((await call("POST", "/v1/posts", undefined, { id: randomUUID(), body: "x" })).status).toBe(401);
 });
 
@@ -150,17 +156,17 @@ test("IPO changes are saved to the file and survive a restart", async () => {
   expect([reopened.has("new-one"), reopened.has("new-two"), reopened.all().ipos.length]).toEqual([false, true, 41]);
 });
 
-test("without a database IPOs still load and the community says it is unavailable", async () => {
+test("without a database nothing is served and the reason is given", async () => {
   const bare = await buildApp({ ipos: await openIpoStore(join(tmpdir(), randomUUID(), "ipos.json"), ipoFile) });
-  expect((await bare.inject("/v1/ipos")).json().ipos).toHaveLength(40);
+  expect((await bare.inject("/v1/ipos")).statusCode).toBe(503);
   const posts = await bare.inject("/v1/posts");
   expect([posts.statusCode, posts.json().error]).toEqual([503, "The community is not available yet"]);
   expect((await bare.inject({ method: "DELETE", url: `/v1/admin/ipos/${IPO}`, headers: { authorization: "Bearer " } })).statusCode).toBe(401);
 });
 
 test("an unchanged IPO list is not sent twice", async () => {
-  const first = await app.inject({ url: "/v1/ipos" });
-  const again = await app.inject({ url: "/v1/ipos", headers: { "if-none-match": `W/${first.headers.etag}` } });
+  const first = await app.inject({ url: "/v1/ipos", headers: { authorization: `Bearer ${asha.token}` } });
+  const again = await app.inject({ url: "/v1/ipos", headers: { authorization: `Bearer ${asha.token}`, "if-none-match": `W/${first.headers.etag}` } });
   expect([again.statusCode, again.body]).toEqual([304, ""]);
 });
 
@@ -173,7 +179,7 @@ test("a profile photo shows on posts, and only our own route can set it", async 
   await call("POST", "/auth/update-user", cara.token, { name: "Cara B", image: "https://evil.example/track.png" });
   const id = await newPost(cara.token);
   expect((await call("GET", `/v1/posts/${id}`)).json.author).toEqual({ id: cara.id, name: "Cara B", image });
-  const photo = await app.inject({ url: image.replace("/finno8/api", "") });
+  const photo = await app.inject({ url: image.replace("/finno8/api", ""), headers: { authorization: `Bearer ${asha.token}` } });
   expect([photo.headers["content-type"], photo.rawPayload]).toEqual(["image/jpeg", jpeg]);
   expect((await call("DELETE", "/v1/me/avatar", cara.token)).status).toBe(204);
   expect((await call("GET", `/v1/posts/${id}`)).json.author.image).toBeNull();

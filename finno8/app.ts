@@ -40,19 +40,6 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   // Public half of the key used by `npm run finno8:seal`.
   app.get("/seal-key", async () => { if (!sealKey) throw fail(404, "No key"); return { key: sealKey }; });
 
-  // Built once per change to the data. A phone that already has this version gets an empty 304.
-  let built: { from: unknown; body: string; etag: string } | undefined;
-  app.get("/v1/ipos", async (req, reply) => {
-    const data = ipos.all();
-    if (built?.from !== data) {
-      const body = JSON.stringify({ generatedAt: data.generatedAt, ipos: data.ipos.map((i) => ({ ...i, logo: existsSync(join(logoDir, `${i.id}.png`)) ? `/finno8/logos/${i.id}.png` : null })) });
-      built = { from: data, body, etag: digest(body).toString("hex").slice(0, 32) };
-    }
-    reply.header("cache-control", "public, max-age=60").header("etag", `"${built.etag}"`);
-    // Proxies may mark the tag as weak after compressing the reply.
-    if (req.headers["if-none-match"]?.includes(built.etag)) return reply.status(304).send();
-    return reply.type("application/json; charset=utf-8").send(built.body);
-  });
   // Owner only, using the admin key: add or update IPOs, and delete one.
   app.put("/v1/admin/ipos", { onRequest: admin, bodyLimit: 10 * 1024 * 1024, schema: { body: z.object({ ipos: IpoList }) } }, async (req) => ({ saved: await ipos.save(req.body.ipos) }));
   app.delete("/v1/admin/ipos/:id", { onRequest: admin, schema: { params: z.object({ id: z.string().max(120) }) } }, async (req, reply) => {
@@ -78,6 +65,22 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   const member = async (req: FastifyRequest) => { const id = await viewer(req); if (!id) throw fail(401, "Please sign in"); return id; };
   const writes = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
 
+  // Everything under /v1 is for signed-in people; the owner's /v1/admin routes check their own key.
+  app.addHook("onRequest", async (req) => { if (req.url.startsWith("/v1/") && !req.url.startsWith("/v1/admin/")) await member(req); });
+
+  // Built once per change to the data. A phone that already has this version gets an empty 304.
+  let built: { from: unknown; body: string; etag: string } | undefined;
+  app.get("/v1/ipos", async (req, reply) => {
+    const data = ipos.all();
+    if (built?.from !== data) {
+      const body = JSON.stringify({ generatedAt: data.generatedAt, ipos: data.ipos.map((i) => ({ ...i, logo: existsSync(join(logoDir, `${i.id}.png`)) ? `/finno8/logos/${i.id}.png` : null })) });
+      built = { from: data, body, etag: digest(body).toString("hex").slice(0, 32) };
+    }
+    reply.header("cache-control", "private, no-cache").header("etag", `"${built.etag}"`);
+    // Proxies may mark the tag as weak after compressing the reply.
+    if (req.headers["if-none-match"]?.includes(built.etag)) return reply.status(304).send();
+    return reply.type("application/json; charset=utf-8").send(built.body);
+  });
   // Sign up, sign in, sign out, delete account: handled by Better Auth.
   app.route({ method: ["GET", "POST"], url: "/auth/*", handler: async (req, reply) => {
     const headers = headersOf(req);
@@ -226,7 +229,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   app.get("/v1/avatars/:id", { schema: { params: z.object({ id: z.string().min(1).max(64) }) } }, async (req, reply) => {
     const [a] = await db.select({ jpeg: avatars.jpeg }).from(avatars).where(eq(avatars.userId, req.params.id));
     if (!a) throw fail(404, "No photo");
-    return reply.header("cache-control", "public, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/jpeg").send(Buffer.from(a.jpeg, "base64"));
+    return reply.header("cache-control", "private, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/jpeg").send(Buffer.from(a.jpeg, "base64"));
   });
 
   const UserId = z.object({ id: z.string().min(1).max(64) });

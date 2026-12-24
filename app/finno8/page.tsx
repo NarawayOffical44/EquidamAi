@@ -19,9 +19,9 @@ const features = [
 ];
 
 const steps = [
-  ["Pick an IPO", "Browse the open list. You do not need an account to look around."],
+  ["Pick an IPO", "Sign in and browse the open list."],
   ["Read the details", "Check the dates, price, lot size, subscription and documents."],
-  ["Join the discussion", "Create a free account to post, reply and vote."],
+  ["Join the discussion", "Post, reply and vote with your free account."],
 ];
 
 const questions = [

@@ -13,25 +13,25 @@ test("requests are signed the way Cloudinary documents", () => {
 });
 
 test("pictures go only into our folder and the secret is never sent", async () => {
-  const images = answer({ secure_url: `https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/${POST}.jpg`, result: "ok" });
-  expect(await images.save(POST, "/9j/")).toBe(`https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/${POST}.jpg`);
+  const images = answer({ secure_url: `https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/${POST}.webp`, result: "ok" });
+  expect(await images.save(POST, "UklGRg==")).toBe(`https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/${POST}.webp`);
   await images.remove(POST);
   expect(sent.map((s) => [s.url.split("/").at(-1), s.form.get("public_id")])).toEqual([["upload", `IPO_Social_Network/${POST}`], ["destroy", `IPO_Social_Network/${POST}`]]);
   expect(sent.flatMap((s) => [...s.form.values()]).join()).not.toContain("hush");
 });
 
 test("a refusal is an error, and a picture that is already gone is not", async () => {
-  await expect(answer({ error: {} }, 401).save(POST, "/9j/")).rejects.toThrow("401");
+  await expect(answer({ error: {} }, 401).save(POST, "UklGRg==")).rejects.toThrow("401");
   await expect(answer({ result: "not found" }).remove(POST)).resolves.toBeUndefined();
 });
 
 test("nothing outside the folder can be saved, deleted or accepted", async () => {
   sent.length = 0;
-  const images = answer({ secure_url: `https://res.cloudinary.com/demo/image/upload/v1/evaldam/${POST}.jpg`, result: "ok" });
+  const images = answer({ secure_url: `https://res.cloudinary.com/demo/image/upload/v1/evaldam/${POST}.webp`, result: "ok" });
   for (const id of ["../evaldam/logo", "evaldam/logo", `${POST}/../../evaldam/logo`, ""]) {
-    await expect(images.save(id, "/9j/")).rejects.toThrow();
+    await expect(images.save(id, "UklGRg==")).rejects.toThrow();
     await expect(images.remove(id)).rejects.toThrow();
   }
   expect(sent).toEqual([]);
-  await expect(images.save(POST, "/9j/")).rejects.toThrow();
+  await expect(images.save(POST, "UklGRg==")).rejects.toThrow();
 });

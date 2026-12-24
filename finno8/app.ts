@@ -14,8 +14,12 @@ import { avatars, blocks, comments, commentVotes, posts, postVotes, reports, use
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
 const Id = z.object({ id: z.uuid() });
-// Pictures arrive already shrunk by the app. The daily limit keeps one account from using up the free image space.
-const Jpeg = (max: number) => z.base64().max(max).refine((s) => Buffer.from(s.slice(0, 4), "base64").equals(Buffer.from([0xff, 0xd8, 0xff])), "Use a JPEG photo");
+/** The app converts every picture to a small WebP before uploading; anything else is refused. `kb` is the largest file taken. */
+const Picture = (kb: number) => z.base64().max(Math.ceil((kb * 1024) / 3) * 4).refine((s) => {
+  const head = Buffer.from(s.slice(0, 16), "base64").toString("latin1");
+  return head.startsWith("RIFF") && head.slice(8) === "WEBP";
+}, "Use a WebP picture");
+/** Keeps one account from using up the free image space. */
 const PICTURES_A_DAY = 20;
 const Body = z.string().trim().min(1).max(5000);
 const Vote = z.object({ value: z.union([z.literal(-1), z.literal(0), z.literal(1)]) });
@@ -65,7 +69,13 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     h.set("x-forwarded-for", req.ip);
     return h;
   };
-  const viewer = async (req: FastifyRequest) => (await auth.api.getSession({ headers: headersOf(req) }))?.user.id ?? null;
+  // The sign-in is looked up once per request, however many times it is needed.
+  const viewers = new WeakMap<FastifyRequest, Promise<string | null>>();
+  const viewer = (req: FastifyRequest) => {
+    const known = viewers.get(req) ?? auth.api.getSession({ headers: headersOf(req) }).then((s) => s?.user.id ?? null);
+    viewers.set(req, known);
+    return known;
+  };
   const member = async (req: FastifyRequest) => { const id = await viewer(req); if (!id) throw fail(401, "Please sign in"); return id; };
   const writes = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
 
@@ -154,12 +164,12 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     await images.remove(id);
   };
 
-  app.post("/v1/posts", { ...writes, bodyLimit: 1024 * 1024, schema: { body: z.object({
+  app.post("/v1/posts", { ...writes, schema: { body: z.object({
     id: z.uuid(), body: Body, ipoId: z.string().max(120).nullish(), topic: z.enum(["DISCUSSION", "QUESTION", "BULL", "BEAR"]).default("DISCUSSION"),
-    jpeg: Jpeg(800_000).optional(),
+    picture: Picture(160).optional(),
   }) } }, async (req, reply) => {
     const me = await member(req);
-    const { id, body, topic, ipoId = null, jpeg } = req.body;
+    const { id, body, topic, ipoId = null, picture } = req.body;
     if (ipoId && !ipos.has(ipoId)) throw fail(404, "IPO not found");
     const saved = async () => {
       const [p] = await db.select({ authorId: posts.authorId, image: posts.image }).from(posts).where(eq(posts.id, id));
@@ -167,13 +177,13 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
       return p;
     };
     let image: string | null = null;
-    if (jpeg) {
+    if (picture) {
       const before = await saved();
       if (before) return { id, image: before.image };
       if (!images) throw fail(503, "Pictures are not available right now");
       const [today] = await db.select({ n: count() }).from(posts).where(and(eq(posts.authorId, me), isNotNull(posts.image), gt(posts.createdAt, new Date(Date.now() - 86_400_000))));
       if (today && today.n >= PICTURES_A_DAY) throw fail(403, `You can post ${PICTURES_A_DAY} pictures a day`);
-      image = await images.save(id, jpeg);
+      image = await images.save(id, picture);
     }
     const added = await db.insert(posts).values({ id, body, topic, ipoId, image, authorId: me }).onConflictDoNothing().returning({ id: posts.id });
     if (!added.length) image = (await saved())?.image ?? null;
@@ -238,13 +248,12 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   });
 
   /** The photo's address changes with every upload, so phones can keep it for good. */
-  app.put("/v1/me/avatar", { ...writes, schema: { body: z.object({ jpeg: z.base64().max(150_000) }) } }, async (req) => {
+  app.put("/v1/me/avatar", { ...writes, schema: { body: z.object({ picture: Picture(60) }) } }, async (req) => {
     const me = await member(req);
-    const { jpeg } = req.body;
-    if (!Buffer.from(jpeg, "base64").subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) throw fail(400, "Use a JPEG photo");
+    const { picture } = req.body;
     const image = `/finno8/api/v1/avatars/${me}?v=${Date.now()}`;
     await db.transaction(async (tx) => {
-      await tx.insert(avatars).values({ userId: me, jpeg }).onConflictDoUpdate({ target: avatars.userId, set: { jpeg } });
+      await tx.insert(avatars).values({ userId: me, webp: picture }).onConflictDoUpdate({ target: avatars.userId, set: { webp: picture } });
       await tx.update(user).set({ image }).where(eq(user.id, me));
     });
     return { image };
@@ -255,9 +264,9 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     return reply.status(204).send();
   });
   app.get("/v1/avatars/:id", { schema: { params: z.object({ id: z.string().min(1).max(64) }) } }, async (req, reply) => {
-    const [a] = await db.select({ jpeg: avatars.jpeg }).from(avatars).where(eq(avatars.userId, req.params.id));
+    const [a] = await db.select({ webp: avatars.webp }).from(avatars).where(eq(avatars.userId, req.params.id));
     if (!a) throw fail(404, "No photo");
-    return reply.header("cache-control", "private, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/jpeg").send(Buffer.from(a.jpeg, "base64"));
+    return reply.header("cache-control", "private, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/webp").send(Buffer.from(a.webp, "base64"));
   });
 
   const UserId = z.object({ id: z.string().min(1).max(64) });

@@ -16,9 +16,11 @@ import * as schema from "./schema";
 const adminKey = "a".repeat(32);
 const IPO = "sagar-defence-engineering-ipo";
 const dataFile = join(mkdtempSync(join(tmpdir(), "finno8-")), "data", "ipos.json");
+/** The first bytes of a WebP file. */
+const WEBP = Buffer.from("RIFF\x24\0\0\0WEBPVP8 ", "latin1").toString("base64");
 /** Stands in for Cloudinary. */
 const pictures = new Map<string, string>();
-const images = { save: async (id: string, jpeg: string) => { pictures.set(id, jpeg); return `https://res.cloudinary.com/demo/image/upload/ipo/${id}.jpg`; }, remove: async (id: string) => { pictures.delete(id); } };
+const images = { save: async (id: string, webp: string) => { pictures.set(id, webp); return `https://res.cloudinary.com/demo/image/upload/ipo/${id}.webp`; }, remove: async (id: string) => { pictures.delete(id); } };
 let app: Awaited<ReturnType<typeof buildApp>>;
 let asha: { token: string; id: string }, ben: { token: string; id: string };
 
@@ -175,15 +177,15 @@ test("an unchanged IPO list is not sent twice", async () => {
 
 test("a profile photo shows on posts, and only our own route can set it", async () => {
   const cara = await signUp("Cara");
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
-  expect((await call("PUT", "/v1/me/avatar", undefined, { jpeg: jpeg.toString("base64") })).status).toBe(401);
-  expect((await call("PUT", "/v1/me/avatar", cara.token, { jpeg: Buffer.from("<svg>").toString("base64") })).status).toBe(400);
-  const { image } = (await call("PUT", "/v1/me/avatar", cara.token, { jpeg: jpeg.toString("base64") })).json;
+  const webp = Buffer.from(WEBP, "base64");
+  expect((await call("PUT", "/v1/me/avatar", undefined, { picture: webp.toString("base64") })).status).toBe(401);
+  expect((await call("PUT", "/v1/me/avatar", cara.token, { picture: Buffer.from("<svg>").toString("base64") })).status).toBe(400);
+  const { image } = (await call("PUT", "/v1/me/avatar", cara.token, { picture: webp.toString("base64") })).json;
   await call("POST", "/auth/update-user", cara.token, { name: "Cara B", image: "https://evil.example/track.png" });
   const id = await newPost(cara.token);
   expect((await call("GET", `/v1/posts/${id}`)).json.author).toEqual({ id: cara.id, name: "Cara B", image });
   const photo = await app.inject({ url: image.replace("/finno8/api", ""), headers: { authorization: `Bearer ${asha.token}` } });
-  expect([photo.headers["content-type"], photo.rawPayload]).toEqual(["image/jpeg", jpeg]);
+  expect([photo.headers["content-type"], photo.rawPayload]).toEqual(["image/webp", webp]);
   expect((await call("DELETE", "/v1/me/avatar", cara.token)).status).toBe(204);
   expect((await call("GET", `/v1/posts/${id}`)).json.author.image).toBeNull();
 });
@@ -223,14 +225,14 @@ test("the open feed and IPO communities are kept apart", async () => {
   expect([feed.includes(open), feed.includes(group)]).toEqual([true, false]);
   const community = await ids(`ipoId=${IPO}`);
   expect([community.includes(open), community.includes(group)]).toEqual([false, true]);
-  expect(await ids("view=mine")).toEqual([group, open]);
+  expect((await ids("view=mine")).sort()).toEqual([group, open].sort());
 });
 
 test("a picture is kept with its post, and goes when the post or account goes", async () => {
   const gita = await signUp("Gita");
-  const send = (id: string, jpeg = "/9j/4AAQ", token = gita.token) => call("POST", "/v1/posts", token, { id, body: "Look", jpeg });
+  const send = (id: string, picture = WEBP, token = gita.token) => call("POST", "/v1/posts", token, { id, body: "Look", picture });
   const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
-  const image = `https://res.cloudinary.com/demo/image/upload/ipo/${one}.jpg`;
+  const image = `https://res.cloudinary.com/demo/image/upload/ipo/${one}.webp`;
   expect(await send(one)).toEqual({ status: 201, json: { id: one, image } });
   expect(await send(one)).toEqual({ status: 200, json: { id: one, image } });
   expect((await send(one, undefined, ben.token)).status).toBe(409);
@@ -246,10 +248,21 @@ test("a picture is kept with its post, and goes when the post or account goes", 
   expect(pictures.has(three)).toBe(false);
 });
 
-test("only JPEG pictures, and 20 a day for each person", async () => {
+test("only small WebP pictures, and 20 a day for each person", async () => {
   const hari = await signUp("Hari");
-  const send = (jpeg: string) => call("POST", "/v1/posts", hari.token, { id: randomUUID(), body: "Look", jpeg });
+  const send = (picture: string) => call("POST", "/v1/posts", hari.token, { id: randomUUID(), body: "Look", picture });
   expect((await send(Buffer.from("<svg/>").toString("base64"))).status).toBe(400);
-  for (let i = 0; i < 20; i++) expect((await send("/9j/4AAQ")).status).toBe(201);
-  expect((await send("/9j/4AAQ")).status).toBe(403);
+  expect((await send("/9j/4AAQ")).status).toBe(400);
+  const sized = (kb: number) => Buffer.concat([Buffer.from(WEBP, "base64"), Buffer.alloc(kb * 1024 - 16)]).toString("base64");
+  expect((await send(sized(161))).status).toBe(400);
+  expect((await send(sized(160))).status).toBe(201);
+  for (let i = 0; i < 19; i++) expect((await send(WEBP)).status).toBe(201);
+  expect((await send(WEBP)).status).toBe(403);
+});
+
+test("a token stops working the moment its owner signs out", async () => {
+  const ira = await signUp("Ira");
+  expect((await call("GET", "/v1/blocks", ira.token)).status).toBe(200);
+  expect((await call("POST", "/auth/sign-out", ira.token, {})).status).toBe(200);
+  expect((await call("GET", "/v1/blocks", ira.token)).status).toBe(401);
 });

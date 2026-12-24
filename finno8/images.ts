@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 /** Pictures in posts. The database keeps only their address. */
-export type Images = { save: (postId: string, jpegBase64: string) => Promise<string>; remove: (postId: string) => Promise<void> };
+export type Images = { save: (postId: string, webpBase64: string) => Promise<string>; remove: (postId: string) => Promise<void> };
 
 /** Every Finno8 picture lives in this Cloudinary folder, and nothing outside it is touched. */
 const FOLDER = "IPO_Social_Network";
@@ -25,8 +25,8 @@ export function cloudinary(o: { cloud: string; key: string; secret: string }, re
   };
   return {
     // overwrite=false: a retried upload keeps the first picture.
-    save: async (postId, jpeg) => z.object({ secure_url: z.url({ protocol: /^https$/ }).includes(`/${pathOf(postId)}.`) }).parse(await call("upload",
-      { public_id: pathOf(postId), asset_folder: FOLDER, overwrite: "false", allowed_formats: "jpg" }, `data:image/jpeg;base64,${jpeg}`)).secure_url,
+    save: async (postId, webp) => z.object({ secure_url: z.url({ protocol: /^https$/ }).includes(`/${pathOf(postId)}.`) }).parse(await call("upload",
+      { public_id: pathOf(postId), asset_folder: FOLDER, overwrite: "false", allowed_formats: "webp" }, `data:image/webp;base64,${webp}`)).secure_url,
     remove: async (postId) => {
       const { result } = z.object({ result: z.string() }).parse(await call("destroy", { public_id: pathOf(postId), invalidate: "true" }));
       if (result !== "ok" && result !== "not found") throw new Error(`Cloudinary destroy failed: ${result}`);

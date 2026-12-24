@@ -28,8 +28,8 @@ export const verification = finno8.table("verification", {
   createdAt: created(), updatedAt: updated(),
 }, (t) => [index().on(t.identifier)]);
 
-/** Profile photos, already cropped small by the app. Base64 JPEG. */
-export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), jpeg: text("jpeg").notNull() });
+/** Profile photos, already cropped small by the app. Base64 WebP; the column kept its first name. */
+export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), webp: text("jpeg").notNull() });
 
 // The totals (score, comment_count) sit on the row itself, so reading a feed never counts votes. Database triggers keep them right.
 // Ids of posts and comments are made on the phone, so a retried upload cannot create a duplicate.

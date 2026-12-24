@@ -12,6 +12,7 @@ import { migrationsFolder } from "./db";
 import { openIpoStore } from "./ipo-store";
 import ipoFile from "./ipos.json";
 import * as schema from "./schema";
+import { isExpired, removeExpired } from "./window";
 
 const adminKey = "a".repeat(32);
 const IPO = "sagar-defence-engineering-ipo";
@@ -21,6 +22,9 @@ const WEBP = Buffer.from("RIFF\x24\0\0\0WEBPVP8 ", "latin1").toString("base64");
 /** Stands in for Cloudinary. */
 const pictures = new Map<string, string>();
 const images = { save: async (id: string, webp: string) => { pictures.set(id, webp); return `https://res.cloudinary.com/demo/image/upload/ipo/${id}.webp`; }, remove: async (id: string) => { pictures.delete(id); } };
+let db: ReturnType<typeof newDb>;
+const newDb = () => drizzle(new PGlite(), { schema });
+let ipos: Awaited<ReturnType<typeof openIpoStore>>;
 let app: Awaited<ReturnType<typeof buildApp>>;
 let asha: { token: string; id: string }, ben: { token: string; id: string };
 
@@ -30,10 +34,18 @@ const call = async (method: Method, url: string, token = method === "GET" ? asha
   const r = await app.inject({ method, url, ...(payload && { payload }), headers: token ? { authorization: `Bearer ${token}` } : {} });
   return { status: r.statusCode, json: r.body ? JSON.parse(r.body) : null };
 };
+/** The latest email to each address. */
+const inbox = new Map<string, string>();
+const codeFor = (email: string) => inbox.get(email)?.match(/^\d{6}/)?.[0];
+const PASSWORD = "correct-horse-9";
+const register = (name: string, email: string) => call("POST", "/auth/sign-up/email", undefined, { name, email, password: PASSWORD });
+const confirm = (email: string, otp = codeFor(email)) => call("POST", "/auth/email-otp/verify-email", undefined, { email, otp });
 const signUp = async (name: string) => {
-  const r = await call("POST", "/auth/sign-up/email", undefined, { name, email: `${randomUUID()}@example.com`, password: "correct-horse-9" });
+  const email = `${randomUUID()}@example.com`;
+  expect((await register(name, email)).status).toBe(200);
+  const r = await confirm(email);
   expect(r.status).toBe(200);
-  return { token: r.json.token as string, id: r.json.user.id as string };
+  return { token: r.json.token as string, id: r.json.user.id as string, email };
 };
 const newPost = async (token: string, ipoId?: string) => {
   const id = randomUUID();
@@ -42,9 +54,10 @@ const newPost = async (token: string, ipoId?: string) => {
 };
 
 beforeAll(async () => {
-  const db = drizzle(new PGlite(), { schema });
+  db = newDb();
   await migrate(db, { migrationsFolder });
-  app = await buildApp({ ipos: await openIpoStore(dataFile, ipoFile), community: { db, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images), images }, adminKey });
+  ipos = await openIpoStore(dataFile, ipoFile);
+  app = await buildApp({ ipos, community: { db, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images, async (to, _subject, text) => { inbox.set(to, text); }), images }, adminKey });
   [asha, ben] = [await signUp("Asha"), await signUp("Ben")];
 }, 60_000);
 
@@ -58,7 +71,7 @@ test("IPOs come back as collected, each with a logo file", async () => {
 
 test("nothing can be read or written without a valid login", async () => {
   const id = await newPost(asha.token);
-  for (const url of ["/v1/ipos", "/v1/posts", `/v1/posts/${id}`, `/v1/avatars/${asha.id}`, "/v1/blocks"]) {
+  for (const url of ["/v1/ipos", "/v1/posts", `/v1/posts/${id}`, "/v1/blocks"]) {
     expect((await app.inject({ url })).statusCode, url).toBe(401);
     expect((await app.inject({ url, headers: { authorization: "Bearer made-up" } })).statusCode, url).toBe(401);
   }
@@ -184,10 +197,17 @@ test("a profile photo shows on posts, and only our own route can set it", async 
   await call("POST", "/auth/update-user", cara.token, { name: "Cara B", image: "https://evil.example/track.png" });
   const id = await newPost(cara.token);
   expect((await call("GET", `/v1/posts/${id}`)).json.author).toEqual({ id: cara.id, name: "Cara B", image });
-  const photo = await app.inject({ url: image.replace("/finno8/api", ""), headers: { authorization: `Bearer ${asha.token}` } });
-  expect([photo.headers["content-type"], photo.rawPayload]).toEqual(["image/webp", webp]);
+  const stored = () => [...pictures.keys()].filter((k) => image.includes(k) || second.includes(k));
+  const second: string = (await call("PUT", "/v1/me/avatar", cara.token, { picture: WEBP })).json.image;
+  expect(second).not.toBe(image);
+  // Only the newest photo is kept.
+  expect(stored().map((k) => second.includes(k))).toEqual([true]);
   expect((await call("DELETE", "/v1/me/avatar", cara.token)).status).toBe(204);
   expect((await call("GET", `/v1/posts/${id}`)).json.author.image).toBeNull();
+  expect(stored()).toEqual([]);
+  const last: string = (await call("PUT", "/v1/me/avatar", cara.token, { picture: WEBP })).json.image;
+  expect((await call("POST", "/auth/delete-user", cara.token, { password: PASSWORD })).status).toBe(200);
+  expect([...pictures.keys()].some((k) => last.includes(k))).toBe(false);
 });
 
 test("many people posting, voting and reading at once lose nothing", async () => {
@@ -265,4 +285,79 @@ test("a token stops working the moment its owner signs out", async () => {
   expect((await call("GET", "/v1/blocks", ira.token)).status).toBe(200);
   expect((await call("POST", "/auth/sign-out", ira.token, {})).status).toBe(200);
   expect((await call("GET", "/v1/blocks", ira.token)).status).toBe(401);
+});
+
+test("a new account works only after its email code is entered", async () => {
+  const email = `${randomUUID()}@example.com`;
+  expect((await register("Jai", email)).json.token).toBeNull();
+  const login = () => call("POST", "/auth/sign-in/email", undefined, { email, password: PASSWORD });
+  expect(await login()).toMatchObject({ status: 403, json: { code: "EMAIL_NOT_VERIFIED" } });
+  const right = codeFor(email)!;
+  expect((await confirm(email, right === "000000" ? "111111" : "000000")).status).toBe(400);
+  const { status, json } = await confirm(email, right);
+  expect([status, json.user.email]).toEqual([200, email]);
+  expect((await call("GET", "/v1/blocks", json.token)).status).toBe(200);
+  expect((await login()).status).toBe(200);
+});
+
+test("signing up with a taken email changes nothing and tells its owner", async () => {
+  const kim = await signUp("Kim");
+  expect((await register("Someone", kim.email)).json.token).toBeNull();
+  expect(inbox.get(kim.email)).toContain("already has a Finno8 account");
+  expect((await call("GET", "/v1/blocks", kim.token)).status).toBe(200);
+});
+
+test("a forgotten password is replaced with an email code, and old logins end", async () => {
+  const lee = await signUp("Lee");
+  expect((await call("POST", "/auth/email-otp/request-password-reset", undefined, { email: lee.email })).status).toBe(200);
+  const reset = (otp?: string) => call("POST", "/auth/email-otp/reset-password", undefined, { email: lee.email, otp, password: "new-horse-10" });
+  const right = codeFor(lee.email)!;
+  expect((await reset(right === "000000" ? "111111" : "000000")).status).toBe(400);
+  expect((await reset(right)).status).toBe(200);
+  expect((await reset(right)).status).toBe(400);
+  expect((await call("GET", "/v1/blocks", lee.token)).status).toBe(401);
+  const login = (password: string) => call("POST", "/auth/sign-in/email", undefined, { email: lee.email, password });
+  expect([(await login(PASSWORD)).status, (await login("new-horse-10")).status]).toEqual([401, 200]);
+  const stranger = `${randomUUID()}@example.com`;
+  expect((await call("POST", "/auth/email-otp/request-password-reset", undefined, { email: stranger })).status).toBe(200);
+  expect(inbox.has(stranger)).toBe(false);
+});
+
+test("an IPO is kept for exactly one year after its last known date", () => {
+  const now = new Date("2027-12-25T10:00:00Z");
+  expect(isExpired({ listing: "2026-12-24" }, now)).toBe(true);
+  expect(isExpired({ listing: "2026-12-25" }, now)).toBe(false);
+  expect(isExpired({ listing: "2026-12-26" }, now)).toBe(false);
+  // Listing counts first, then closing, then opening.
+  expect(isExpired({ open: "2026-12-20", close: "2026-12-24", listing: "2026-12-30" }, now)).toBe(false);
+  expect(isExpired({ open: "2026-12-20", close: "2026-12-24", listing: null }, now)).toBe(true);
+  expect(isExpired({}, now)).toBe(false);
+});
+
+test("an expired IPO is deleted with its conversations and photos, and nothing else is", async () => {
+  const at = { now: new Date("2027-12-25T10:00:00Z") };
+  const add = (id: string, listing: string) => call("PUT", "/v1/admin/ipos", adminKey, { ipos: [{ id, name: id, board: "SME", listing }] });
+  await add("old-one", "2026-12-24"); await add("kept-one", "2027-06-01");
+  const old = randomUUID();
+  expect((await call("POST", "/v1/posts", asha.token, { id: old, body: "Old", ipoId: "old-one", picture: WEBP })).status).toBe(201);
+  const reply = randomUUID();
+  await call("POST", `/v1/posts/${old}/comments`, ben.token, { id: reply, body: "Reply" });
+  await call("PUT", `/v1/posts/${old}/vote`, ben.token, { value: 1 });
+  await call("POST", `/v1/posts/${old}/report`, ben.token, { reason: "Spam" });
+  await call("POST", `/v1/comments/${reply}/report`, asha.token, { reason: "Spam" });
+  const kept = await newPost(asha.token, "kept-one"), feed = await newPost(asha.token);
+  expect(pictures.has(old)).toBe(true);
+
+  // Without the photo storage nothing is half deleted.
+  const only = { ...ipos, all: () => ({ ...ipos.all(), ipos: ipos.all().ipos.filter((i) => ["old-one", "kept-one"].includes(i.id)) }) };
+  await expect(removeExpired({ ipos: only, db, ...at })).rejects.toThrow("Photos cannot be deleted");
+  expect((await call("GET", `/v1/posts/${old}`)).status).toBe(200);
+
+  expect(await removeExpired({ ipos: only, db, images, ...at })).toEqual(["old-one"]);
+  expect([ipos.has("old-one"), ipos.has("kept-one"), pictures.has(old)]).toEqual([false, true, false]);
+  expect((await call("GET", `/v1/posts/${old}`)).status).toBe(404);
+  const left = [await db.select().from(schema.comments), await db.select().from(schema.postVotes), await db.select().from(schema.reports)].flat();
+  expect(JSON.stringify(left)).not.toMatch(new RegExp(`${old}|${reply}`));
+  for (const id of [kept, feed]) expect((await call("GET", `/v1/posts/${id}`)).status).toBe(200);
+  expect(await removeExpired({ ipos: only, db, images, ...at })).toEqual([]);
 });

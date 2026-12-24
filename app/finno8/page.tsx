@@ -5,13 +5,6 @@ export const metadata: Metadata = { title: { absolute: "Finno8: Indian IPO track
 
 const features = ["Open, upcoming and closed IPOs", "Mainboard and SME", "Subscription figures", "Price, lot size and key dates", "Company financials", "A community for every IPO"];
 
-const questions = [
-  ["Is Finno8 free?", "Yes. There is no payment or subscription."],
-  ["Can I apply for an IPO in Finno8?", "No. Finno8 is for information and discussion. You apply through your bank or broker."],
-  ["Does Finno8 give investment advice?", "No. Posts are the opinions of the people who write them. Read the offer document before you decide."],
-  ["Where does the IPO information come from?", "It is collected from public sources and can be late or incomplete. Check important details with the exchange or registrar."],
-];
-
 export default function Finno8Page() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-12 sm:px-6 sm:py-20">
@@ -32,13 +25,6 @@ export default function Finno8Page() {
           {features.map((f) => <li key={f} className="rounded-xl border border-gray-200 p-4 font-semibold">{f}</li>)}
         </ul>
       </section>
-      <section className="mt-20 max-w-3xl">
-        <h2 className="text-3xl! font-bold">Common questions</h2>
-        <div className="mt-6 divide-y divide-gray-200 border-y border-gray-200">
-          {questions.map(([q, a]) => <details key={q} className="py-4"><summary className="cursor-pointer font-semibold">{q}</summary><p className="mt-2! text-gray-600">{a}</p></details>)}
-        </div>
-      </section>
-      <p className="mt-16! text-sm text-gray-500">Finno8 is for information and discussion only. It is not a broker or an investment adviser. Check the offer document before you invest.</p>
     </main>
   );
 }

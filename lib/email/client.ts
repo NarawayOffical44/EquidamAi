@@ -24,6 +24,7 @@ interface SendEmailParams {
   content: EmailContent;
   attachments?: EmailAttachment[];
   replyTo?: string;
+  fromName?: string;
 }
 
 export const CUSTOMER_CONTACT_EMAIL = "hello@equidamai.com";
@@ -96,6 +97,7 @@ export async function sendEmail({
   content,
   attachments,
   replyTo = CUSTOMER_CONTACT_EMAIL,
+  fromName = process.env.BREVO_FROM_NAME || "Evaldam AI",
 }: SendEmailParams): Promise<{
   success: boolean;
   messageId?: string;
@@ -112,7 +114,6 @@ export async function sendEmail({
     }
 
     const fromEmail = getSenderEmail();
-    const fromName = process.env.BREVO_FROM_NAME || "Evaldam AI";
 
     const safeSubject = sanitizeEmailSubject(content.subject);
     const mailOptions = {

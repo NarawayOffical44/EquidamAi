@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-/** Pictures in posts. The database keeps only their address. */
+/** Pictures in posts and profile photos. The database keeps only their address. */
 export type Images = { save: (postId: string, webpBase64: string) => Promise<string>; remove: (postId: string) => Promise<void> };
 
 /** Every Finno8 picture lives in this Cloudinary folder, and nothing outside it is touched. */
 const FOLDER = "IPO_Social_Network";
 /** The only way to name a picture. The key can reach the whole Cloudinary account, so anything but a post id, such as "../other", is refused. */
 const pathOf = (postId: string) => `${FOLDER}/${z.uuid().parse(postId)}`;
+
+/** The id a saved profile photo was stored under, read back from its address. */
+export const photoId = (address?: string | null) => address?.match(/^https:\/\/res\.cloudinary\.com\/.+\/([0-9a-f-]{36})\.webp$/)?.[1];
 
 /** Cloudinary's request signature: the parameters in alphabetical order followed by the secret. */
 export const sign = (params: Record<string, string>, secret: string) =>

@@ -14,7 +14,9 @@ Everything under `/v1` needs a signed-in user, except the admin routes, which ne
 
 Accounts and posts use Postgres. Their tables live in a separate Postgres schema called `finno8`. It sets no cookies and shares no code with the rest of the site.
 
-Pictures in posts are kept in the `IPO_Social_Network` folder of a Cloudinary account.
+Pictures in posts and profile photos are kept in the `IPO_Social_Network` folder of a Cloudinary account.
+IPOs are kept for one year after listing. A daily clean-up (`window.ts`) then deletes the IPO with its posts, comments, votes, reports and photos.
+Sign-up and password codes are emailed with the site's own Brevo account; without its settings accounts work without codes.
 
 Set `FINNO8_DATABASE_URL`, `FINNO8_AUTH_SECRET`, `FINNO8_ADMIN_KEY`, `FINNO8_CLOUDINARY_CLOUD_NAME`, `FINNO8_CLOUDINARY_API_KEY` and `FINNO8_CLOUDINARY_API_SECRET`, then run `npm run finno8:db` once.
 The live server reads them from `env.sealed.json`, encrypted with a key made from its `SUPABASE_SERVICE_ROLE_KEY`. After changing a setting, or that key, run `npm run finno8:seal` and commit the file. Tests: `npm run finno8:test`.

@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import rateLimit from "@fastify/rate-limit";
@@ -8,9 +8,9 @@ import { validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-z
 import { z } from "zod";
 import type { Auth } from "./auth";
 import type { Db } from "./db";
-import type { Images } from "./images";
+import { type Images, photoId } from "./images";
 import { IpoList, type IpoStore } from "./ipo-store";
-import { avatars, blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
+import { blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
 const Id = z.object({ id: z.uuid() });
@@ -18,7 +18,7 @@ const Id = z.object({ id: z.uuid() });
 const Picture = (kb: number) => z.base64().max(Math.ceil((kb * 1024) / 3) * 4).refine((s) => {
   const head = Buffer.from(s.slice(0, 16), "base64").toString("latin1");
   return head.startsWith("RIFF") && head.slice(8) === "WEBP";
-}, "Use a WebP picture");
+}, "This photo could not be used");
 /** Keeps one account from using up the free image space. */
 const PICTURES_A_DAY = 20;
 const Body = z.string().trim().min(1).max(5000);
@@ -28,7 +28,7 @@ const Target = z.object({ type: z.enum(["post", "comment"]), id: z.uuid() });
 const fail = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth; images?: Images }; adminKey?: string; sealKey?: string; logger?: boolean }) {
+export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth; images?: Images; mail?: boolean }; adminKey?: string; sealKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   // Mobile networks put many people behind one address, so the limits are generous.
@@ -43,7 +43,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const given = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
     if (!adminKey || !timingSafeEqual(digest(given), digest(adminKey))) throw fail(401, "Not allowed");
   };
-  app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community, images: !!community?.images }; });
+  app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community, images: !!community?.images, email: !!community?.mail }; });
 
   // Public half of the key used by `npm run finno8:seal`.
   app.get("/seal-key", async () => { if (!sealKey) throw fail(404, "No key"); return { key: sealKey }; });
@@ -76,7 +76,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     viewers.set(req, known);
     return known;
   };
-  const member = async (req: FastifyRequest) => { const id = await viewer(req); if (!id) throw fail(401, "Please sign in"); return id; };
+  const member = async (req: FastifyRequest) => { const id = await viewer(req); if (!id) throw fail(401, "Please log in"); return id; };
   const writes = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
 
   // Everything under /v1 is for signed-in people; the owner's /v1/admin routes check their own key.
@@ -147,20 +147,24 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
 
   app.get("/v1/posts/:id", { schema: { params: Id } }, async (req) => {
     const me = await viewer(req);
-    const [post] = await db.select(postFields(me)).from(posts).innerJoin(user, eq(user.id, posts.authorId)).where(and(eq(posts.id, req.params.id), visiblePost(me)));
-    if (!post) throw fail(404, "Post not found");
-    const hidden = new Set((await blockedBy(me)).map((b) => b.id));
-    const rows = await db.select({
+    // Asked together: the database is far from the server, so each wait in a row is felt on the phone.
+    const [[post], blocked, rows] = await Promise.all([
+      db.select(postFields(me)).from(posts).innerJoin(user, eq(user.id, posts.authorId)).where(and(eq(posts.id, req.params.id), visiblePost(me))),
+      blockedBy(me),
+      db.select({
       id: comments.id, parentId: comments.parentId, author: { id: user.id, name: user.name, image: user.image }, body: comments.body, createdAt: comments.createdAt, removedAt: comments.removedAt,
       score: comments.score,
       myVote: sql<number>`coalesce((select v.value from finno8.comment_votes v where v.comment_id = ${comments.id} and v.user_id = ${me ?? ""}), 0)::int`,
-    }).from(comments).innerJoin(user, eq(user.id, comments.authorId)).where(eq(comments.postId, post.id)).orderBy(comments.createdAt);
+      }).from(comments).innerJoin(user, eq(user.id, comments.authorId)).where(eq(comments.postId, req.params.id)).orderBy(comments.createdAt),
+    ]);
+    if (!post) throw fail(404, "Post not found");
+    const hidden = new Set(blocked.map((b) => b.id));
     // Removed and blocked comments keep their place, without author or text, so replies still line up.
     return { ...post, comments: rows.map(({ removedAt, ...c }) => removedAt || hidden.has(c.author.id) ? { ...c, author: null, body: null } : c) };
   });
 
   const removePicture = async (id: string) => {
-    if (!images) throw fail(503, "Pictures are not available right now");
+    if (!images) throw fail(503, "Photos are not available right now");
     await images.remove(id);
   };
 
@@ -180,9 +184,9 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     if (picture) {
       const before = await saved();
       if (before) return { id, image: before.image };
-      if (!images) throw fail(503, "Pictures are not available right now");
+      if (!images) throw fail(503, "Photos are not available right now");
       const [today] = await db.select({ n: count() }).from(posts).where(and(eq(posts.authorId, me), isNotNull(posts.image), gt(posts.createdAt, new Date(Date.now() - 86_400_000))));
-      if (today && today.n >= PICTURES_A_DAY) throw fail(403, `You can post ${PICTURES_A_DAY} pictures a day`);
+      if (today && today.n >= PICTURES_A_DAY) throw fail(403, `You can post ${PICTURES_A_DAY} photos a day`);
       image = await images.save(id, picture);
     }
     const added = await db.insert(posts).values({ id, body, topic, ipoId, image, authorId: me }).onConflictDoNothing().returning({ id: posts.id });
@@ -247,26 +251,24 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     return reply.status(204).send();
   });
 
-  /** The photo's address changes with every upload, so phones can keep it for good. */
+  /** Every upload gets a new address, so phones can keep a photo for good. The one it replaces is deleted. */
+  const setPhoto = async (me: string, image: string | null) => {
+    const [before] = await db.select({ image: user.image }).from(user).where(eq(user.id, me));
+    await db.update(user).set({ image }).where(eq(user.id, me));
+    const old = photoId(before?.image);
+    // The new photo is already in place, so a failure here only leaves an unused file behind.
+    if (old) await images?.remove(old).catch((e) => app.log.error(e));
+  };
   app.put("/v1/me/avatar", { ...writes, schema: { body: z.object({ picture: Picture(60) }) } }, async (req) => {
     const me = await member(req);
-    const { picture } = req.body;
-    const image = `/finno8/api/v1/avatars/${me}?v=${Date.now()}`;
-    await db.transaction(async (tx) => {
-      await tx.insert(avatars).values({ userId: me, webp: picture }).onConflictDoUpdate({ target: avatars.userId, set: { webp: picture } });
-      await tx.update(user).set({ image }).where(eq(user.id, me));
-    });
+    if (!images) throw fail(503, "Photos are not available right now");
+    const image = await images.save(randomUUID(), req.body.picture);
+    await setPhoto(me, image);
     return { image };
   });
   app.delete("/v1/me/avatar", async (req, reply) => {
-    const me = await member(req);
-    await db.transaction(async (tx) => { await tx.delete(avatars).where(eq(avatars.userId, me)); await tx.update(user).set({ image: null }).where(eq(user.id, me)); });
+    await setPhoto(await member(req), null);
     return reply.status(204).send();
-  });
-  app.get("/v1/avatars/:id", { schema: { params: z.object({ id: z.string().min(1).max(64) }) } }, async (req, reply) => {
-    const [a] = await db.select({ webp: avatars.webp }).from(avatars).where(eq(avatars.userId, req.params.id));
-    if (!a) throw fail(404, "No photo");
-    return reply.header("cache-control", "private, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/webp").send(Buffer.from(a.webp, "base64"));
   });
 
   const UserId = z.object({ id: z.string().min(1).max(64) });

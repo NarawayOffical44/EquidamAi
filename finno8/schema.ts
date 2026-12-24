@@ -1,3 +1,4 @@
+import { relations } from "drizzle-orm";
 import { type AnyPgColumn, boolean, index, integer, pgSchema, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /** Own Postgres schema: keeps these tables apart from Evaldam's and out of Supabase's public API. */
@@ -27,6 +28,11 @@ export const verification = finno8.table("verification", {
   id: text("id").primaryKey(), identifier: text("identifier").notNull(), value: text("value").notNull(), expiresAt: time("expires_at").notNull(),
   createdAt: created(), updatedAt: updated(),
 }, (t) => [index().on(t.identifier)]);
+
+// Lets a sign-in and its user be read in one query.
+export const userRelations = relations(user, ({ many }) => ({ sessions: many(session), accounts: many(account) }));
+export const sessionRelations = relations(session, ({ one }) => ({ user: one(user, { fields: [session.userId], references: [user.id] }) }));
+export const accountRelations = relations(account, ({ one }) => ({ user: one(user, { fields: [account.userId], references: [user.id] }) }));
 
 /** Profile photos, already cropped small by the app. Base64 WebP; the column kept its first name. */
 export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), webp: text("jpeg").notNull() });

@@ -211,3 +211,14 @@ test("totals on a post stay right through vote changes, removals and deleted acc
   await call("POST", "/auth/delete-user", eve.token, { password: "correct-horse-9" });
   expect(await totals()).toEqual([-1, 0, 1]);
 });
+
+test("the open feed and IPO communities are kept apart", async () => {
+  const fay = await signUp("Fay");
+  const [open, group] = [await newPost(fay.token), await newPost(fay.token, IPO)];
+  const ids = async (query: string) => (await call("GET", `/v1/posts?limit=50&${query}`, fay.token)).json.posts.map((p: { id: string }) => p.id);
+  const feed = await ids("view=feed");
+  expect([feed.includes(open), feed.includes(group)]).toEqual([true, false]);
+  const community = await ids(`ipoId=${IPO}`);
+  expect([community.includes(open), community.includes(group)]).toEqual([false, true]);
+  expect(await ids("view=mine")).toEqual([group, open]);
+});

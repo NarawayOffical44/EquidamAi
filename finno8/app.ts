@@ -113,16 +113,17 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     if (!c) throw fail(404, "Comment not found");
   };
 
-  /** Newest first. Pass the returned `next` back as `before` for the following page. */
+  /** `view` picks the open feed, or the reader's own posts everywhere. Newest first. Pass the returned `next` back as `before` for the following page. */
   app.get("/v1/posts", { schema: { querystring: z.object({
-    ipoId: z.string().max(120).optional(), limit: z.coerce.number().int().min(1).max(50).default(20),
+    ipoId: z.string().max(120).optional(), view: z.enum(["all", "feed", "mine"]).default("all"), limit: z.coerce.number().int().min(1).max(50).default(20),
     before: z.string().regex(/^\d{1,15}_[0-9a-f-]{36}$/).optional(),
   }) } }, async (req) => {
-    const { ipoId, limit, before } = req.query;
+    const { ipoId, view, limit, before } = req.query;
     const me = await viewer(req);
     const [ms, id] = before?.split("_") ?? [];
     const rows = await db.select(postFields(me)).from(posts).innerJoin(user, eq(user.id, posts.authorId))
       .where(and(visiblePost(me), ipoId ? eq(posts.ipoId, ipoId) : undefined,
+        view === "feed" ? isNull(posts.ipoId) : view === "mine" ? eq(posts.authorId, me ?? "") : undefined,
         ms && id ? sql`(${posts.createdAt}, ${posts.id}) < (${new Date(Number(ms)).toISOString()}::timestamptz, ${id}::uuid)` : undefined))
       .orderBy(desc(posts.createdAt), desc(posts.id)).limit(limit + 1);
     const page = rows.slice(0, limit);

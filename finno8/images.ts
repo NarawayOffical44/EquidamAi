@@ -5,7 +5,7 @@ import { z } from "zod";
 export type Images = { save: (postId: string, jpegBase64: string) => Promise<string>; remove: (postId: string) => Promise<void> };
 
 /** Every Finno8 picture lives in this Cloudinary folder, and nothing outside it is touched. */
-const FOLDER = "ipo";
+const FOLDER = "IPO_Social_Network";
 
 /** Cloudinary's request signature: the parameters in alphabetical order followed by the secret. */
 export const sign = (params: Record<string, string>, secret: string) =>

@@ -11,11 +11,11 @@ test("requests are signed the way Cloudinary documents", () => {
   expect(sign({ timestamp: "1315060510", public_id: "sample_image", eager: "w_400,h_300,c_pad|w_260,h_200,c_crop" }, "abcd")).toBe("bfd09f95f331f558cbd1320e67aa8d488770583e");
 });
 
-test("pictures go only into the ipo folder and the secret is never sent", async () => {
-  const images = answer({ secure_url: "https://res.cloudinary.com/demo/image/upload/v1/ipo/p1.jpg", result: "ok" });
-  expect(await images.save("p1", "/9j/")).toBe("https://res.cloudinary.com/demo/image/upload/v1/ipo/p1.jpg");
+test("pictures go only into our folder and the secret is never sent", async () => {
+  const images = answer({ secure_url: "https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/p1.jpg", result: "ok" });
+  expect(await images.save("p1", "/9j/")).toBe("https://res.cloudinary.com/demo/image/upload/v1/IPO_Social_Network/p1.jpg");
   await images.remove("p1");
-  expect(sent.map((s) => [s.url.split("/").at(-1), s.form.get("public_id")])).toEqual([["upload", "ipo/p1"], ["destroy", "ipo/p1"]]);
+  expect(sent.map((s) => [s.url.split("/").at(-1), s.form.get("public_id")])).toEqual([["upload", "IPO_Social_Network/p1"], ["destroy", "IPO_Social_Network/p1"]]);
   expect(sent.flatMap((s) => [...s.form.values()]).join()).not.toContain("hush");
 });
 

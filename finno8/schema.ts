@@ -35,7 +35,7 @@ export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), 
 // Ids of posts and comments are made on the phone, so a retried upload cannot create a duplicate.
 export const posts = finno8.table("posts", {
   id: uuid("id").primaryKey(), authorId: userId("author_id"), ipoId: text("ipo_id"),
-  topic: text("topic").notNull(), body: text("body").notNull(), createdAt: created(), removedAt: time("removed_at"),
+  topic: text("topic").notNull(), body: text("body").notNull(), image: text("image"), createdAt: created(), removedAt: time("removed_at"),
   score: integer("score").notNull().default(0), commentCount: integer("comment_count").notNull().default(0),
 }, (t) => [index().on(t.createdAt, t.id), index().on(t.ipoId, t.createdAt), index().on(t.authorId)]);
 export const comments = finno8.table("comments", {

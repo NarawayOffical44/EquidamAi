@@ -1,0 +1,1 @@
+ALTER TABLE "finno8"."posts" ADD COLUMN "image" text;

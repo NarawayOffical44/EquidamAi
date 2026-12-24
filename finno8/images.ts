@@ -1,0 +1,33 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+/** Pictures in posts. The database keeps only their address. */
+export type Images = { save: (postId: string, jpegBase64: string) => Promise<string>; remove: (postId: string) => Promise<void> };
+
+/** Every Finno8 picture lives in this Cloudinary folder, and nothing outside it is touched. */
+const FOLDER = "ipo";
+
+/** Cloudinary's request signature: the parameters in alphabetical order followed by the secret. */
+export const sign = (params: Record<string, string>, secret: string) =>
+  createHash("sha1").update(Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&") + secret).digest("hex");
+
+export function cloudinary(o: { cloud: string; key: string; secret: string }, request: typeof fetch = fetch): Images {
+  const call = async (action: "upload" | "destroy", params: Record<string, string>, file?: string) => {
+    const signed = { ...params, timestamp: String(Math.floor(Date.now() / 1000)) };
+    const form = new FormData();
+    for (const [k, v] of Object.entries({ ...signed, api_key: o.key, signature: sign(signed, o.secret) })) form.set(k, v);
+    if (file) form.set("file", file);
+    const res = await request(`https://api.cloudinary.com/v1_1/${encodeURIComponent(o.cloud)}/image/${action}`, { method: "POST", body: form, signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new Error(`Cloudinary ${action} failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
+    return res.json();
+  };
+  return {
+    // overwrite=false: a retried upload keeps the first picture.
+    save: async (postId, jpeg) => z.object({ secure_url: z.url({ protocol: /^https$/ }) }).parse(await call("upload",
+      { public_id: `${FOLDER}/${postId}`, asset_folder: FOLDER, overwrite: "false", allowed_formats: "jpg" }, `data:image/jpeg;base64,${jpeg}`)).secure_url,
+    remove: async (postId) => {
+      const { result } = z.object({ result: z.string() }).parse(await call("destroy", { public_id: `${FOLDER}/${postId}`, invalidate: "true" }));
+      if (result !== "ok" && result !== "not found") throw new Error(`Cloudinary destroy failed: ${result}`);
+    },
+  };
+}

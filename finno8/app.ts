@@ -2,17 +2,21 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import rateLimit from "@fastify/rate-limit";
-import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import Fastify, { type FastifyRequest } from "fastify";
 import { validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import type { Auth } from "./auth";
 import type { Db } from "./db";
+import type { Images } from "./images";
 import { IpoList, type IpoStore } from "./ipo-store";
 import { avatars, blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
 const Id = z.object({ id: z.uuid() });
+// Pictures arrive already shrunk by the app. The daily limit keeps one account from using up the free image space.
+const Jpeg = (max: number) => z.base64().max(max).refine((s) => Buffer.from(s.slice(0, 4), "base64").equals(Buffer.from([0xff, 0xd8, 0xff])), "Use a JPEG photo");
+const PICTURES_A_DAY = 20;
 const Body = z.string().trim().min(1).max(5000);
 const Vote = z.object({ value: z.union([z.literal(-1), z.literal(0), z.literal(1)]) });
 const Report = z.object({ reason: z.string().trim().min(1).max(500) });
@@ -20,7 +24,7 @@ const Target = z.object({ type: z.enum(["post", "comment"]), id: z.uuid() });
 const fail = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth }; adminKey?: string; sealKey?: string; logger?: boolean }) {
+export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth; images?: Images }; adminKey?: string; sealKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   // Mobile networks put many people behind one address, so the limits are generous.
@@ -35,7 +39,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const given = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
     if (!adminKey || !timingSafeEqual(digest(given), digest(adminKey))) throw fail(401, "Not allowed");
   };
-  app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community }; });
+  app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community, images: !!community?.images }; });
 
   // Public half of the key used by `npm run finno8:seal`.
   app.get("/seal-key", async () => { if (!sealKey) throw fail(404, "No key"); return { key: sealKey }; });
@@ -52,7 +56,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     app.all("/*", async () => { throw fail(503, "The community is not available yet"); });
     return app;
   }
-  const { db, auth } = community;
+  const { db, auth, images } = community;
 
   const headersOf = (req: FastifyRequest) => {
     const h = new Headers();
@@ -98,7 +102,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
 
   const blockedBy = (me: string | null) => db.select({ id: blocks.blockedId }).from(blocks).where(eq(blocks.userId, me ?? ""));
   const postFields = (me: string | null) => ({
-    id: posts.id, author: { id: user.id, name: user.name, image: user.image }, ipoId: posts.ipoId, topic: posts.topic, body: posts.body, createdAt: posts.createdAt,
+    id: posts.id, author: { id: user.id, name: user.name, image: user.image }, ipoId: posts.ipoId, topic: posts.topic, body: posts.body, image: posts.image, createdAt: posts.createdAt,
     score: posts.score,
     myVote: sql<number>`coalesce((select v.value from finno8.post_votes v where v.post_id = ${posts.id} and v.user_id = ${me ?? ""}), 0)::int`,
     commentCount: posts.commentCount,
@@ -145,15 +149,35 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     return { ...post, comments: rows.map(({ removedAt, ...c }) => removedAt || hidden.has(c.author.id) ? { ...c, author: null, body: null } : c) };
   });
 
-  app.post("/v1/posts", { ...writes, schema: { body: z.object({
+  const removePicture = async (id: string) => {
+    if (!images) throw fail(503, "Pictures are not available right now");
+    await images.remove(id);
+  };
+
+  app.post("/v1/posts", { ...writes, bodyLimit: 1024 * 1024, schema: { body: z.object({
     id: z.uuid(), body: Body, ipoId: z.string().max(120).nullish(), topic: z.enum(["DISCUSSION", "QUESTION", "BULL", "BEAR"]).default("DISCUSSION"),
+    jpeg: Jpeg(800_000).optional(),
   }) } }, async (req, reply) => {
     const me = await member(req);
-    const { id, body, topic, ipoId = null } = req.body;
+    const { id, body, topic, ipoId = null, jpeg } = req.body;
     if (ipoId && !ipos.has(ipoId)) throw fail(404, "IPO not found");
-    const added = await db.insert(posts).values({ id, body, topic, ipoId, authorId: me }).onConflictDoNothing().returning({ id: posts.id });
-    if (!added.length && !(await db.select({ id: posts.id }).from(posts).where(and(eq(posts.id, id), eq(posts.authorId, me)))).length) throw fail(409, "Id already used");
-    return reply.status(added.length ? 201 : 200).send({ id });
+    const saved = async () => {
+      const [p] = await db.select({ authorId: posts.authorId, image: posts.image }).from(posts).where(eq(posts.id, id));
+      if (p && p.authorId !== me) throw fail(409, "Id already used");
+      return p;
+    };
+    let image: string | null = null;
+    if (jpeg) {
+      const before = await saved();
+      if (before) return { id, image: before.image };
+      if (!images) throw fail(503, "Pictures are not available right now");
+      const [today] = await db.select({ n: count() }).from(posts).where(and(eq(posts.authorId, me), isNotNull(posts.image), gt(posts.createdAt, new Date(Date.now() - 86_400_000))));
+      if (today && today.n >= PICTURES_A_DAY) throw fail(403, `You can post ${PICTURES_A_DAY} pictures a day`);
+      image = await images.save(id, jpeg);
+    }
+    const added = await db.insert(posts).values({ id, body, topic, ipoId, image, authorId: me }).onConflictDoNothing().returning({ id: posts.id });
+    if (!added.length) image = (await saved())?.image ?? null;
+    return reply.status(added.length ? 201 : 200).send({ id, image });
   });
 
   app.post("/v1/posts/:id/comments", { ...writes, schema: { params: Id, body: z.object({ id: z.uuid(), body: Body, parentId: z.uuid().nullish() }) } }, async (req, reply) => {
@@ -170,8 +194,11 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   // Authors can delete only their own: the author is part of the query.
   app.delete("/v1/posts/:id", { schema: { params: Id } }, async (req, reply) => {
     const me = await member(req);
-    const done = await db.update(posts).set({ removedAt: new Date() }).where(and(eq(posts.id, req.params.id), eq(posts.authorId, me))).returning({ id: posts.id });
-    if (!done.length) throw fail(404, "Post not found");
+    const mine = and(eq(posts.id, req.params.id), eq(posts.authorId, me));
+    const [post] = await db.select({ image: posts.image }).from(posts).where(mine);
+    if (!post) throw fail(404, "Post not found");
+    if (post.image) await removePicture(req.params.id);
+    await db.update(posts).set({ removedAt: new Date(), image: null }).where(mine);
     return reply.status(204).send();
   });
   app.delete("/v1/comments/:id", { schema: { params: Id } }, async (req, reply) => {
@@ -256,16 +283,19 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const open = await db.select().from(reports).where(isNull(reports.resolvedAt)).orderBy(desc(reports.createdAt)).limit(200);
     const ids = (type: "post" | "comment") => open.filter((r) => r.targetType === type).map((r) => r.targetId);
     const texts = new Map([
-      ...await db.select({ id: posts.id, body: posts.body }).from(posts).where(inArray(posts.id, ids("post"))),
-      ...await db.select({ id: comments.id, body: comments.body }).from(comments).where(inArray(comments.id, ids("comment"))),
-    ].map((t) => [t.id, t.body]));
-    return { reports: open.map((r) => ({ ...r, body: texts.get(r.targetId) ?? null })) };
+      ...await db.select({ id: posts.id, body: posts.body, image: posts.image }).from(posts).where(inArray(posts.id, ids("post"))),
+      ...await db.select({ id: comments.id, body: comments.body, image: sql<null>`null` }).from(comments).where(inArray(comments.id, ids("comment"))),
+    ].map((t) => [t.id, t]));
+    return { reports: open.map((r) => ({ ...r, body: texts.get(r.targetId)?.body ?? null, image: texts.get(r.targetId)?.image ?? null })) };
   });
   /** Closes the reports on an item; `remove` also takes the item down. */
   app.post("/v1/admin/reports/:type/:id", { onRequest: admin, schema: { params: Target, body: z.object({ remove: z.boolean() }) } }, async (req, reply) => {
     const { type, id } = req.params;
-    const table = type === "post" ? posts : comments;
-    if (req.body.remove) await db.update(table).set({ removedAt: new Date() }).where(eq(table.id, id));
+    if (req.body.remove && type === "post") {
+      const [post] = await db.select({ image: posts.image }).from(posts).where(eq(posts.id, id));
+      if (post?.image) await removePicture(id);
+      await db.update(posts).set({ removedAt: new Date(), image: null }).where(eq(posts.id, id));
+    } else if (req.body.remove) await db.update(comments).set({ removedAt: new Date() }).where(eq(comments.id, id));
     await db.update(reports).set({ resolvedAt: new Date() }).where(and(eq(reports.targetType, type), eq(reports.targetId, id)));
     return reply.status(204).send();
   });

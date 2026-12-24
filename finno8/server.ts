@@ -4,6 +4,7 @@ import postgres from "postgres";
 import { z } from "zod";
 import { buildApp } from "./app";
 import { createAuth } from "./auth";
+import { cloudinary } from "./images";
 import { openIpoStore } from "./ipo-store";
 import envFile from "./env.sealed.json";
 import ipoFile from "./ipos.json";
@@ -20,13 +21,16 @@ async function start() {
   const serverSecret = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const env = z.object({
     FINNO8_DATABASE_URL: z.string().min(1).optional(), FINNO8_AUTH_SECRET: z.string().min(32).optional(), FINNO8_ADMIN_KEY: z.string().min(32).optional(),
+    FINNO8_CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_KEY: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_SECRET: z.string().min(1).optional(),
     FINNO8_DATA_DIR: z.string().min(1).default(".finno8-data"), NEXT_PUBLIC_SITE_URL: z.url().default("https://equidamai.com"),
   }).refine((e) => !e.FINNO8_DATABASE_URL || e.FINNO8_AUTH_SECRET, "FINNO8_AUTH_SECRET is needed with FINNO8_DATABASE_URL").parse({ ...sealedEnv(serverSecret), ...process.env });
+  const { FINNO8_CLOUDINARY_CLOUD_NAME: cloud, FINNO8_CLOUDINARY_API_KEY: key, FINNO8_CLOUDINARY_API_SECRET: secret } = env;
+  const images = cloud && key && secret ? cloudinary({ cloud, key, secret }) : undefined;
   let community;
   if (env.FINNO8_DATABASE_URL && env.FINNO8_AUTH_SECRET) {
     // prepare: false also works behind Supabase's connection pooler.
     const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 10, connect_timeout: 10 }), { schema });
-    community = { db, auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }) };
+    community = { db, auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }, images), images };
   }
   const app = await buildApp({ ipos: await openIpoStore(join(env.FINNO8_DATA_DIR, "ipos.json"), ipoFile), community, adminKey: env.FINNO8_ADMIN_KEY, sealKey: serverSecret && publicKeyFor(serverSecret) });
   await app.ready();

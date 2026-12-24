@@ -16,6 +16,9 @@ import * as schema from "./schema";
 const adminKey = "a".repeat(32);
 const IPO = "sagar-defence-engineering-ipo";
 const dataFile = join(mkdtempSync(join(tmpdir(), "finno8-")), "data", "ipos.json");
+/** Stands in for Cloudinary. */
+const pictures = new Map<string, string>();
+const images = { save: async (id: string, jpeg: string) => { pictures.set(id, jpeg); return `https://res.cloudinary.com/demo/image/upload/ipo/${id}.jpg`; }, remove: async (id: string) => { pictures.delete(id); } };
 let app: Awaited<ReturnType<typeof buildApp>>;
 let asha: { token: string; id: string }, ben: { token: string; id: string };
 
@@ -39,7 +42,7 @@ const newPost = async (token: string, ipoId?: string) => {
 beforeAll(async () => {
   const db = drizzle(new PGlite(), { schema });
   await migrate(db, { migrationsFolder });
-  app = await buildApp({ ipos: await openIpoStore(dataFile, ipoFile), community: { db, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }) }, adminKey });
+  app = await buildApp({ ipos: await openIpoStore(dataFile, ipoFile), community: { db, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images), images }, adminKey });
   [asha, ben] = [await signUp("Asha"), await signUp("Ben")];
 }, 60_000);
 
@@ -221,4 +224,32 @@ test("the open feed and IPO communities are kept apart", async () => {
   const community = await ids(`ipoId=${IPO}`);
   expect([community.includes(open), community.includes(group)]).toEqual([false, true]);
   expect(await ids("view=mine")).toEqual([group, open]);
+});
+
+test("a picture is kept with its post, and goes when the post or account goes", async () => {
+  const gita = await signUp("Gita");
+  const send = (id: string, jpeg = "/9j/4AAQ", token = gita.token) => call("POST", "/v1/posts", token, { id, body: "Look", jpeg });
+  const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
+  const image = `https://res.cloudinary.com/demo/image/upload/ipo/${one}.jpg`;
+  expect(await send(one)).toEqual({ status: 201, json: { id: one, image } });
+  expect(await send(one)).toEqual({ status: 200, json: { id: one, image } });
+  expect((await send(one, undefined, ben.token)).status).toBe(409);
+  expect((await call("GET", `/v1/posts/${one}`, ben.token)).json.image).toBe(image);
+  expect((await call("DELETE", `/v1/posts/${one}`, ben.token)).status).toBe(404);
+  expect(pictures.has(one)).toBe(true);
+  expect((await call("DELETE", `/v1/posts/${one}`, gita.token)).status).toBe(204);
+  expect(pictures.has(one)).toBe(false);
+  await send(two); await send(three);
+  expect((await call("POST", `/v1/admin/reports/post/${two}`, adminKey, { remove: true })).status).toBe(204);
+  expect([pictures.has(two), pictures.has(three)]).toEqual([false, true]);
+  expect((await call("POST", "/auth/delete-user", gita.token, { password: "correct-horse-9" })).status).toBe(200);
+  expect(pictures.has(three)).toBe(false);
+});
+
+test("only JPEG pictures, and 20 a day for each person", async () => {
+  const hari = await signUp("Hari");
+  const send = (jpeg: string) => call("POST", "/v1/posts", hari.token, { id: randomUUID(), body: "Look", jpeg });
+  expect((await send(Buffer.from("<svg/>").toString("base64"))).status).toBe(400);
+  for (let i = 0; i < 20; i++) expect((await send("/9j/4AAQ")).status).toBe(201);
+  expect((await send("/9j/4AAQ")).status).toBe(403);
 });

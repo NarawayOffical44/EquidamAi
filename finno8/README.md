@@ -14,5 +14,7 @@ Everything under `/v1` needs a signed-in user, except the admin routes, which ne
 
 Accounts and posts use Postgres. Their tables live in a separate Postgres schema called `finno8`. It sets no cookies and shares no code with the rest of the site.
 
-Set `FINNO8_DATABASE_URL`, `FINNO8_AUTH_SECRET` and `FINNO8_ADMIN_KEY`, then run `npm run finno8:db` once.
+Pictures in posts are kept in the `ipo` folder of a Cloudinary account.
+
+Set `FINNO8_DATABASE_URL`, `FINNO8_AUTH_SECRET`, `FINNO8_ADMIN_KEY`, `FINNO8_CLOUDINARY_CLOUD_NAME`, `FINNO8_CLOUDINARY_API_KEY` and `FINNO8_CLOUDINARY_API_SECRET`, then run `npm run finno8:db` once.
 The live server reads them from `env.sealed.json`, encrypted with a key made from its `SUPABASE_SERVICE_ROLE_KEY`. After changing a setting, or that key, run `npm run finno8:seal` and commit the file. Tests: `npm run finno8:test`.

@@ -194,3 +194,20 @@ test("many people posting, voting and reading at once lose nothing", async () =>
   ]));
   expect((await call("GET", `/v1/posts/${post}`)).json).toMatchObject({ score: 25, commentCount: 25 });
 }, 60_000);
+
+test("totals on a post stay right through vote changes, removals and deleted accounts", async () => {
+  const eve = await signUp("Eve");
+  const post = await newPost(asha.token);
+  const totals = async () => { const { json } = await call("GET", `/v1/posts/${post}`); return [json.score, json.commentCount, json.comments[0]?.score]; };
+  const [mine, hers] = [randomUUID(), randomUUID()];
+  await call("POST", `/v1/posts/${post}/comments`, ben.token, { id: mine, body: "One" });
+  await call("POST", `/v1/posts/${post}/comments`, eve.token, { id: hers, body: "Two", parentId: mine });
+  for (const url of [`/v1/posts/${post}/vote`, `/v1/comments/${mine}/vote`]) { await call("PUT", url, ben.token, { value: 1 }); await call("PUT", url, eve.token, { value: 1 }); }
+  expect(await totals()).toEqual([2, 2, 2]);
+  await call("PUT", `/v1/posts/${post}/vote`, ben.token, { value: -1 });
+  expect(await totals()).toEqual([0, 2, 2]);
+  await call("DELETE", `/v1/comments/${mine}`, ben.token);
+  expect((await totals())[1]).toBe(1);
+  await call("POST", "/auth/delete-user", eve.token, { password: "correct-horse-9" });
+  expect(await totals()).toEqual([-1, 0, 1]);
+});

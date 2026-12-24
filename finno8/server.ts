@@ -25,7 +25,7 @@ async function start() {
   let community;
   if (env.FINNO8_DATABASE_URL && env.FINNO8_AUTH_SECRET) {
     // prepare: false also works behind Supabase's connection pooler.
-    const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 5, connect_timeout: 10 }), { schema });
+    const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 10, connect_timeout: 10 }), { schema });
     community = { db, auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }) };
   }
   const app = await buildApp({ ipos: await openIpoStore(join(env.FINNO8_DATA_DIR, "ipos.json"), ipoFile), community, adminKey: env.FINNO8_ADMIN_KEY, sealKey: serverSecret && publicKeyFor(serverSecret) });

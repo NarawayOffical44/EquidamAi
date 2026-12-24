@@ -99,9 +99,9 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   const blockedBy = (me: string | null) => db.select({ id: blocks.blockedId }).from(blocks).where(eq(blocks.userId, me ?? ""));
   const postFields = (me: string | null) => ({
     id: posts.id, author: { id: user.id, name: user.name, image: user.image }, ipoId: posts.ipoId, topic: posts.topic, body: posts.body, createdAt: posts.createdAt,
-    score: sql<number>`(select coalesce(sum(v.value), 0)::int from finno8.post_votes v where v.post_id = ${posts.id})`,
+    score: posts.score,
     myVote: sql<number>`coalesce((select v.value from finno8.post_votes v where v.post_id = ${posts.id} and v.user_id = ${me ?? ""}), 0)::int`,
-    commentCount: sql<number>`(select count(*)::int from finno8.comments c where c.post_id = ${posts.id} and c.removed_at is null)`,
+    commentCount: posts.commentCount,
   });
   const visiblePost = (me: string | null) => and(isNull(posts.removedAt), notInArray(posts.authorId, blockedBy(me)));
   const needPost = async (id: string) => {
@@ -137,7 +137,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const hidden = new Set((await blockedBy(me)).map((b) => b.id));
     const rows = await db.select({
       id: comments.id, parentId: comments.parentId, author: { id: user.id, name: user.name, image: user.image }, body: comments.body, createdAt: comments.createdAt, removedAt: comments.removedAt,
-      score: sql<number>`(select coalesce(sum(v.value), 0)::int from finno8.comment_votes v where v.comment_id = ${comments.id})`,
+      score: comments.score,
       myVote: sql<number>`coalesce((select v.value from finno8.comment_votes v where v.comment_id = ${comments.id} and v.user_id = ${me ?? ""}), 0)::int`,
     }).from(comments).innerJoin(user, eq(user.id, comments.authorId)).where(eq(comments.postId, post.id)).orderBy(comments.createdAt);
     // Removed and blocked comments keep their place, without author or text, so replies still line up.

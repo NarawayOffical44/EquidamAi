@@ -1,4 +1,4 @@
-import { type AnyPgColumn, boolean, index, pgSchema, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, boolean, index, integer, pgSchema, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /** Own Postgres schema: keeps these tables apart from Evaldam's and out of Supabase's public API. */
 export const finno8 = pgSchema("finno8");
@@ -31,15 +31,18 @@ export const verification = finno8.table("verification", {
 /** Profile photos, already cropped small by the app. Base64 JPEG. */
 export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), jpeg: text("jpeg").notNull() });
 
+// The totals (score, comment_count) sit on the row itself, so reading a feed never counts votes. Database triggers keep them right.
 // Ids of posts and comments are made on the phone, so a retried upload cannot create a duplicate.
 export const posts = finno8.table("posts", {
   id: uuid("id").primaryKey(), authorId: userId("author_id"), ipoId: text("ipo_id"),
   topic: text("topic").notNull(), body: text("body").notNull(), createdAt: created(), removedAt: time("removed_at"),
+  score: integer("score").notNull().default(0), commentCount: integer("comment_count").notNull().default(0),
 }, (t) => [index().on(t.createdAt, t.id), index().on(t.ipoId, t.createdAt), index().on(t.authorId)]);
 export const comments = finno8.table("comments", {
   id: uuid("id").primaryKey(), postId: uuid("post_id").notNull().references(() => posts.id, { onDelete: "cascade" }),
   parentId: uuid("parent_id").references((): AnyPgColumn => comments.id, { onDelete: "set null" }),
   authorId: userId("author_id"), body: text("body").notNull(), createdAt: created(), removedAt: time("removed_at"),
+  score: integer("score").notNull().default(0),
 }, (t) => [index().on(t.postId), index().on(t.authorId), index().on(t.parentId)]);
 
 export const postVotes = finno8.table("post_votes", {

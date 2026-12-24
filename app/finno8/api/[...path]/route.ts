@@ -18,8 +18,8 @@ async function handler(req: Request) {
       remoteAddress: headers["cf-connecting-ip"] ?? headers["x-forwarded-for"]?.split(",").at(-1)?.trim() ?? "127.0.0.1",
     });
     const out = new Headers();
-    for (const k of ["content-type", "cache-control", "retry-after", "set-auth-token"]) if (res.headers[k]) out.set(k, String(res.headers[k]));
-    return new Response(res.statusCode === 204 ? null : res.body, { status: res.statusCode, headers: out });
+    for (const k of ["content-type", "cache-control", "retry-after", "set-auth-token", "etag", "x-content-type-options"]) if (res.headers[k]) out.set(k, String(res.headers[k]));
+    return new Response(res.statusCode === 204 || res.statusCode === 304 ? null : new Uint8Array(res.rawPayload), { status: res.statusCode, headers: out });
   } catch (e) {
     console.error("finno8_api_error", e);
     return Response.json({ error: "Something went wrong" }, { status: 503 });

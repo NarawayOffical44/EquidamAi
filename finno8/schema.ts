@@ -28,6 +28,9 @@ export const verification = finno8.table("verification", {
   createdAt: created(), updatedAt: updated(),
 }, (t) => [index().on(t.identifier)]);
 
+/** Profile photos, already cropped small by the app. Base64 JPEG. */
+export const avatars = finno8.table("avatars", { userId: userId().primaryKey(), jpeg: text("jpeg").notNull() });
+
 // Ids of posts and comments are made on the phone, so a retried upload cannot create a duplicate.
 export const posts = finno8.table("posts", {
   id: uuid("id").primaryKey(), authorId: userId("author_id"), ipoId: text("ipo_id"),

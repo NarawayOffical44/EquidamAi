@@ -65,7 +65,7 @@ test("retrying a post does not duplicate it, and another user cannot reuse its i
   expect((await call("POST", "/v1/posts", ben.token, { id, body: "Mine" })).status).toBe(409);
   const { json } = await call("GET", `/v1/posts?ipoId=${IPO}`);
   expect(json.posts.map((p: { id: string }) => p.id)).toEqual([id]);
-  expect(json.posts[0].author).toEqual({ id: asha.id, name: "Asha" });
+  expect(json.posts[0].author).toEqual({ id: asha.id, name: "Asha", image: null });
 });
 
 test("a repeated vote counts once and zero clears it", async () => {
@@ -157,3 +157,34 @@ test("without a database IPOs still load and the community says it is unavailabl
   expect([posts.statusCode, posts.json().error]).toEqual([503, "The community is not available yet"]);
   expect((await bare.inject({ method: "DELETE", url: `/v1/admin/ipos/${IPO}`, headers: { authorization: "Bearer " } })).statusCode).toBe(401);
 });
+
+test("an unchanged IPO list is not sent twice", async () => {
+  const first = await app.inject({ url: "/v1/ipos" });
+  const again = await app.inject({ url: "/v1/ipos", headers: { "if-none-match": `W/${first.headers.etag}` } });
+  expect([again.statusCode, again.body]).toEqual([304, ""]);
+});
+
+test("a profile photo shows on posts, and only our own route can set it", async () => {
+  const cara = await signUp("Cara");
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+  expect((await call("PUT", "/v1/me/avatar", undefined, { jpeg: jpeg.toString("base64") })).status).toBe(401);
+  expect((await call("PUT", "/v1/me/avatar", cara.token, { jpeg: Buffer.from("<svg>").toString("base64") })).status).toBe(400);
+  const { image } = (await call("PUT", "/v1/me/avatar", cara.token, { jpeg: jpeg.toString("base64") })).json;
+  await call("POST", "/auth/update-user", cara.token, { name: "Cara B", image: "https://evil.example/track.png" });
+  const id = await newPost(cara.token);
+  expect((await call("GET", `/v1/posts/${id}`)).json.author).toEqual({ id: cara.id, name: "Cara B", image });
+  const photo = await app.inject({ url: image.replace("/finno8/api", "") });
+  expect([photo.headers["content-type"], photo.rawPayload]).toEqual(["image/jpeg", jpeg]);
+  expect((await call("DELETE", "/v1/me/avatar", cara.token)).status).toBe(204);
+  expect((await call("GET", `/v1/posts/${id}`)).json.author.image).toBeNull();
+});
+
+test("many people posting, voting and reading at once lose nothing", async () => {
+  const people = await Promise.all(Array.from({ length: 25 }, (_, i) => signUp(`User ${i}`)));
+  const post = await newPost(asha.token);
+  await Promise.all(people.flatMap((p) => [
+    call("PUT", `/v1/posts/${post}/vote`, p.token, { value: 1 }), call("PUT", `/v1/posts/${post}/vote`, p.token, { value: 1 }),
+    call("POST", `/v1/posts/${post}/comments`, p.token, { id: randomUUID(), body: "Hi" }), call("GET", "/v1/posts", p.token),
+  ]));
+  expect((await call("GET", `/v1/posts/${post}`)).json).toMatchObject({ score: 25, commentCount: 25 });
+}, 60_000);

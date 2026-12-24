@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { Auth } from "./auth";
 import type { Db } from "./db";
 import { IpoList, type IpoStore } from "./ipo-store";
-import { blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
+import { avatars, blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
 const Id = z.object({ id: z.uuid() });
@@ -23,7 +23,8 @@ const digest = (s: string) => createHash("sha256").update(s).digest();
 export async function buildApp({ ipos, community, adminKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth }; adminKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
-  await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+  // Mobile networks put many people behind one address, so the limits are generous.
+  await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
 
   app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) => {
     const status = error.statusCode ?? 500;
@@ -36,10 +37,18 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
   };
   app.get("/health", async () => { if (community) await community.db.execute(sql`select 1`); return { ok: true, community: !!community }; });
 
-  app.get("/v1/ipos", async (_req, reply) => {
-    const { generatedAt, ipos: list } = ipos.all();
-    reply.header("cache-control", "public, max-age=60");
-    return { generatedAt, ipos: list.map((i) => ({ ...i, logo: existsSync(join(logoDir, `${i.id}.png`)) ? `/finno8/logos/${i.id}.png` : null })) };
+  // Built once per change to the data. A phone that already has this version gets an empty 304.
+  let built: { from: unknown; body: string; etag: string } | undefined;
+  app.get("/v1/ipos", async (req, reply) => {
+    const data = ipos.all();
+    if (built?.from !== data) {
+      const body = JSON.stringify({ generatedAt: data.generatedAt, ipos: data.ipos.map((i) => ({ ...i, logo: existsSync(join(logoDir, `${i.id}.png`)) ? `/finno8/logos/${i.id}.png` : null })) });
+      built = { from: data, body, etag: digest(body).toString("hex").slice(0, 32) };
+    }
+    reply.header("cache-control", "public, max-age=60").header("etag", `"${built.etag}"`);
+    // Proxies may mark the tag as weak after compressing the reply.
+    if (req.headers["if-none-match"]?.includes(built.etag)) return reply.status(304).send();
+    return reply.type("application/json; charset=utf-8").send(built.body);
   });
   // Owner only, using the admin key: add or update IPOs, and delete one.
   app.put("/v1/admin/ipos", { onRequest: admin, bodyLimit: 10 * 1024 * 1024, schema: { body: z.object({ ipos: IpoList }) } }, async (req) => ({ saved: await ipos.save(req.body.ipos) }));
@@ -64,14 +73,16 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
   };
   const viewer = async (req: FastifyRequest) => (await auth.api.getSession({ headers: headersOf(req) }))?.user.id ?? null;
   const member = async (req: FastifyRequest) => { const id = await viewer(req); if (!id) throw fail(401, "Please sign in"); return id; };
-  const writes = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
+  const writes = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
 
   // Sign up, sign in, sign out, delete account: handled by Better Auth.
   app.route({ method: ["GET", "POST"], url: "/auth/*", handler: async (req, reply) => {
     const headers = headersOf(req);
     headers.delete("content-length");
+    // Photos are set only by /v1/me/avatar, so nobody can point their picture at another website.
+    const { image: _image, ...sent } = (req.body ?? {}) as Record<string, unknown>;
     const res = await auth.handler(new Request(new URL(req.url, auth.options.baseURL), {
-      method: req.method, headers, ...(req.method === "POST" && { body: JSON.stringify(req.body ?? {}) }),
+      method: req.method, headers, ...(req.method === "POST" && { body: JSON.stringify(sent) }),
     }));
     reply.status(res.status);
     // The app signs in with a token, so no cookies are set on the shared equidamai.com domain.
@@ -81,7 +92,7 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
 
   const blockedBy = (me: string | null) => db.select({ id: blocks.blockedId }).from(blocks).where(eq(blocks.userId, me ?? ""));
   const postFields = (me: string | null) => ({
-    id: posts.id, author: { id: user.id, name: user.name }, ipoId: posts.ipoId, topic: posts.topic, body: posts.body, createdAt: posts.createdAt,
+    id: posts.id, author: { id: user.id, name: user.name, image: user.image }, ipoId: posts.ipoId, topic: posts.topic, body: posts.body, createdAt: posts.createdAt,
     score: sql<number>`(select coalesce(sum(v.value), 0)::int from finno8.post_votes v where v.post_id = ${posts.id})`,
     myVote: sql<number>`coalesce((select v.value from finno8.post_votes v where v.post_id = ${posts.id} and v.user_id = ${me ?? ""}), 0)::int`,
     commentCount: sql<number>`(select count(*)::int from finno8.comments c where c.post_id = ${posts.id} and c.removed_at is null)`,
@@ -119,7 +130,7 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
     if (!post) throw fail(404, "Post not found");
     const hidden = new Set((await blockedBy(me)).map((b) => b.id));
     const rows = await db.select({
-      id: comments.id, parentId: comments.parentId, author: { id: user.id, name: user.name }, body: comments.body, createdAt: comments.createdAt, removedAt: comments.removedAt,
+      id: comments.id, parentId: comments.parentId, author: { id: user.id, name: user.name, image: user.image }, body: comments.body, createdAt: comments.createdAt, removedAt: comments.removedAt,
       score: sql<number>`(select coalesce(sum(v.value), 0)::int from finno8.comment_votes v where v.comment_id = ${comments.id})`,
       myVote: sql<number>`coalesce((select v.value from finno8.comment_votes v where v.comment_id = ${comments.id} and v.user_id = ${me ?? ""}), 0)::int`,
     }).from(comments).innerJoin(user, eq(user.id, comments.authorId)).where(eq(comments.postId, post.id)).orderBy(comments.createdAt);
@@ -190,6 +201,29 @@ export async function buildApp({ ipos, community, adminKey, logger = false }: { 
     await needComment(req.params.id);
     await db.insert(reports).values({ targetType: "comment", targetId: req.params.id, reporterId: me, reason: req.body.reason }).onConflictDoNothing();
     return reply.status(204).send();
+  });
+
+  /** The photo's address changes with every upload, so phones can keep it for good. */
+  app.put("/v1/me/avatar", { ...writes, schema: { body: z.object({ jpeg: z.base64().max(150_000) }) } }, async (req) => {
+    const me = await member(req);
+    const { jpeg } = req.body;
+    if (!Buffer.from(jpeg, "base64").subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) throw fail(400, "Use a JPEG photo");
+    const image = `/finno8/api/v1/avatars/${me}?v=${Date.now()}`;
+    await db.transaction(async (tx) => {
+      await tx.insert(avatars).values({ userId: me, jpeg }).onConflictDoUpdate({ target: avatars.userId, set: { jpeg } });
+      await tx.update(user).set({ image }).where(eq(user.id, me));
+    });
+    return { image };
+  });
+  app.delete("/v1/me/avatar", async (req, reply) => {
+    const me = await member(req);
+    await db.transaction(async (tx) => { await tx.delete(avatars).where(eq(avatars.userId, me)); await tx.update(user).set({ image: null }).where(eq(user.id, me)); });
+    return reply.status(204).send();
+  });
+  app.get("/v1/avatars/:id", { schema: { params: z.object({ id: z.string().min(1).max(64) }) } }, async (req, reply) => {
+    const [a] = await db.select({ jpeg: avatars.jpeg }).from(avatars).where(eq(avatars.userId, req.params.id));
+    if (!a) throw fail(404, "No photo");
+    return reply.header("cache-control", "public, max-age=31536000, immutable").header("x-content-type-options", "nosniff").type("image/jpeg").send(Buffer.from(a.jpeg, "base64"));
   });
 
   const UserId = z.object({ id: z.string().min(1).max(64) });

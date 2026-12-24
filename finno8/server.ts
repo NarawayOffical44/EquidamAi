@@ -1,0 +1,29 @@
+import { join } from "node:path";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { z } from "zod";
+import { buildApp } from "./app";
+import { createAuth } from "./auth";
+import { openIpoStore } from "./ipo-store";
+import ipoFile from "./ipos.json";
+import * as schema from "./schema";
+
+async function start() {
+  const env = z.object({
+    FINNO8_DATABASE_URL: z.string().min(1).optional(), FINNO8_AUTH_SECRET: z.string().min(32).optional(), FINNO8_ADMIN_KEY: z.string().min(32).optional(),
+    FINNO8_DATA_DIR: z.string().min(1).default(".finno8-data"), NEXT_PUBLIC_SITE_URL: z.url().default("https://equidamai.com"),
+  }).refine((e) => !e.FINNO8_DATABASE_URL || e.FINNO8_AUTH_SECRET, "FINNO8_AUTH_SECRET is needed with FINNO8_DATABASE_URL").parse(process.env);
+  let community;
+  if (env.FINNO8_DATABASE_URL && env.FINNO8_AUTH_SECRET) {
+    // prepare: false also works behind Supabase's connection pooler.
+    const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 5, connect_timeout: 10 }), { schema });
+    community = { db, auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }) };
+  }
+  const app = await buildApp({ ipos: await openIpoStore(join(env.FINNO8_DATA_DIR, "ipos.json"), ipoFile), community, adminKey: env.FINNO8_ADMIN_KEY });
+  await app.ready();
+  return app;
+}
+
+// One per server process, started by the first request. A failed start is retried on the next one.
+const shared = globalThis as { finno8?: ReturnType<typeof start> };
+export const getFinno8 = () => (shared.finno8 ??= start().catch((e) => { shared.finno8 = undefined; throw e; }));

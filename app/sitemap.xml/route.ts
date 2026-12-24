@@ -44,6 +44,9 @@ const staticRoutes = [
   { path: "/comparable-companies", changeFrequency: "monthly", priority: 0.6 },
   { path: "/privacy", changeFrequency: "yearly", priority: 0.3 },
   { path: "/terms", changeFrequency: "yearly", priority: 0.3 },
+  { path: "/finno8", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/finno8/privacy", changeFrequency: "yearly", priority: 0.3 },
+  { path: "/finno8/terms", changeFrequency: "yearly", priority: 0.3 },
 ] satisfies RouteConfig[];
 
 export const dynamic = "force-dynamic";

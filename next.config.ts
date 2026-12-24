@@ -43,7 +43,7 @@ const noindexRoutes = [
 ];
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["@react-pdf/renderer"],
+  serverExternalPackages: ["@react-pdf/renderer", "fastify", "@fastify/rate-limit", "better-auth"],
   images: {
     remotePatterns: [
       {

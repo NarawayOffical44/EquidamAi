@@ -1,4 +1,5 @@
 import { blogArticles } from "@/lib/blog/articles";
+import { getCommunity } from "@/finno8/server";
 import { getPublishedMarketingBlogPosts } from "@/lib/marketing/blog-posts";
 
 const siteUrl = "https://equidamai.com";
@@ -92,7 +93,21 @@ async function getSitemapEntries(): Promise<SitemapEntry[]> {
     automatedBlogRoutes = [];
   }
 
-  return [...routes, ...blogRoutes, ...automatedBlogRoutes].sort((first, second) => {
+  let ipoRoutes: SitemapEntry[] = [];
+  try {
+    const ipos = (await getCommunity())?.ipos.all();
+    ipoRoutes = (ipos?.ipos ?? []).map((ipo, index) => ({
+      url: `${siteUrl}/finno8/ipo/${ipo.id}`,
+      lastModified: ipos!.generatedAt.toISOString(),
+      changeFrequency: "daily" as const,
+      priority: 0.6,
+      order: staticRoutes.length + blogRoutes.length + automatedBlogRoutes.length + index,
+    }));
+  } catch {
+    ipoRoutes = [];
+  }
+
+  return [...routes, ...blogRoutes, ...automatedBlogRoutes, ...ipoRoutes].sort((first, second) => {
     if (second.priority !== first.priority) return second.priority - first.priority;
     return first.order - second.order;
   });

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -12,11 +10,11 @@ import { migrationsFolder } from "./db";
 import { openIpoStore } from "./ipo-store";
 import ipoFile from "./ipos.json";
 import * as schema from "./schema";
+import { sharedPost } from "./share";
 import { isExpired, removeExpired } from "./window";
 
 const adminKey = "a".repeat(32);
 const IPO = "sagar-defence-engineering-ipo";
-const dataFile = join(mkdtempSync(join(tmpdir(), "finno8-")), "data", "ipos.json");
 /** The first bytes of a WebP file. */
 const WEBP = Buffer.from("RIFF\x24\0\0\0WEBPVP8 ", "latin1").toString("base64");
 /** Stands in for Cloudinary. */
@@ -56,8 +54,8 @@ const newPost = async (token: string, ipoId?: string) => {
 beforeAll(async () => {
   db = newDb();
   await migrate(db, { migrationsFolder });
-  ipos = await openIpoStore(dataFile, ipoFile);
-  app = await buildApp({ ipos, community: { db, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images, async (to, _subject, text) => { inbox.set(to, text); }), images }, adminKey });
+  ipos = await openIpoStore(db, ipoFile);
+  app = await buildApp({ community: { db, ipos, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images, async (to, _subject, text) => { inbox.set(to, text); }), images }, adminKey });
   [asha, ben] = [await signUp("Asha"), await signUp("Ben")];
 }, 60_000);
 
@@ -89,7 +87,25 @@ test("retrying a post does not duplicate it, and another user cannot reuse its i
   expect((await call("POST", "/v1/posts", ben.token, { id, body: "Mine" })).status).toBe(409);
   const { json } = await call("GET", `/v1/posts?ipoId=${IPO}`);
   expect(json.posts.map((p: { id: string }) => p.id)).toEqual([id]);
+  const again = await call("POST", "/v1/posts", asha.token, { id, body: "Hello", ipoId: IPO });
+  expect(again.json.createdAt).toBe(json.posts[0].createdAt);
   expect(json.posts[0].author).toEqual({ id: asha.id, name: "Asha", image: null });
+});
+
+test("a comment is answered with the server's time, the same on a retry", async () => {
+  const post = await newPost(asha.token, IPO), id = randomUUID();
+  const send = () => call("POST", `/v1/posts/${post}/comments`, ben.token, { id, body: "Hi" });
+  const first = await send();
+  expect(first.json.createdAt).toBe((await call("GET", `/v1/posts/${post}`)).json.comments[0].createdAt);
+  expect((await send()).json.createdAt).toBe(first.json.createdAt);
+});
+
+test("a shared post shows only public fields, and nothing once removed", async () => {
+  const id = await newPost(asha.token, IPO);
+  expect(Object.keys((await sharedPost(db, id))!).sort()).toEqual(["author", "body", "commentCount", "createdAt", "id", "image", "ipoId", "score"]);
+  expect(await sharedPost(db, "not-an-id")).toBeNull();
+  await call("DELETE", `/v1/posts/${id}`, asha.token);
+  expect(await sharedPost(db, id)).toBeNull();
 });
 
 test("a repeated vote counts once and zero clears it", async () => {
@@ -131,6 +147,9 @@ test("blocking hides posts from the blocker only", async () => {
 test("the owner sees reports and can take a post down", async () => {
   const id = await newPost(asha.token);
   expect((await call("POST", `/v1/posts/${id}/report`, ben.token, { reason: "Spam" })).status).toBe(204);
+  expect((await call("POST", `/v1/posts/${id}/report`, ben.token, { reason: "User: Harassment" })).status).toBe(204);
+  expect((await call("GET", "/v1/admin/reports", adminKey)).json.reports).toMatchObject([{ targetId: id, reason: "User: Harassment" }]);
+  await call("POST", `/v1/posts/${id}/report`, ben.token, { reason: "Spam" });
   expect((await call("GET", "/v1/admin/reports", ben.token)).status).toBe(401);
   expect((await call("GET", "/v1/admin/reports", adminKey)).json.reports).toMatchObject([{ targetId: id, reason: "Spam", body: "Hello" }]);
   expect((await call("POST", `/v1/admin/reports/post/${id}`, adminKey, { remove: true })).status).toBe(204);
@@ -164,22 +183,26 @@ test("deleting an account removes its posts", async () => {
   expect((await call("GET", `/v1/posts/${id}`)).status).toBe(404);
 });
 
-test("IPO changes are saved to the file and survive a restart", async () => {
+test("IPO changes are saved to the database and survive a restart", async () => {
   const add = (id: string) => call("PUT", "/v1/admin/ipos", adminKey, { ipos: [{ id, name: id, board: "SME" }] });
   await Promise.all([add("new-one"), add("new-two")]);
   expect((await call("DELETE", "/v1/admin/ipos/new-one", asha.token)).status).toBe(401);
   expect((await call("DELETE", "/v1/admin/ipos/new-one", adminKey)).status).toBe(204);
   expect((await call("DELETE", "/v1/admin/ipos/new-one", adminKey)).status).toBe(404);
-  const reopened = await openIpoStore(dataFile, ipoFile);
+  const reopened = await openIpoStore(db, ipoFile);
   expect([reopened.has("new-one"), reopened.has("new-two"), reopened.all().ipos.length]).toEqual([false, true, 41]);
 });
 
 test("without a database nothing is served and the reason is given", async () => {
-  const bare = await buildApp({ ipos: await openIpoStore(join(tmpdir(), randomUUID(), "ipos.json"), ipoFile) });
+  const bare = await buildApp({});
   expect((await bare.inject("/v1/ipos")).statusCode).toBe(503);
   const posts = await bare.inject("/v1/posts");
   expect([posts.statusCode, posts.json().error]).toEqual([503, "The community is not available yet"]);
-  expect((await bare.inject({ method: "DELETE", url: `/v1/admin/ipos/${IPO}`, headers: { authorization: "Bearer " } })).statusCode).toBe(401);
+});
+
+test("without an admin key the owner routes stay shut", async () => {
+  const keyless = await buildApp({ community: { db, ipos, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }) } });
+  expect((await keyless.inject({ method: "DELETE", url: `/v1/admin/ipos/${IPO}`, headers: { authorization: "Bearer " } })).statusCode).toBe(401);
 });
 
 test("an unchanged IPO list is not sent twice", async () => {
@@ -253,8 +276,8 @@ test("a picture is kept with its post, and goes when the post or account goes", 
   const send = (id: string, picture = WEBP, token = gita.token) => call("POST", "/v1/posts", token, { id, body: "Look", picture });
   const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
   const image = `https://res.cloudinary.com/demo/image/upload/ipo/${one}.webp`;
-  expect(await send(one)).toEqual({ status: 201, json: { id: one, image } });
-  expect(await send(one)).toEqual({ status: 200, json: { id: one, image } });
+  expect(await send(one)).toEqual({ status: 201, json: { id: one, image, createdAt: expect.any(String) } });
+  expect(await send(one)).toEqual({ status: 200, json: { id: one, image, createdAt: expect.any(String) } });
   expect((await send(one, undefined, ben.token)).status).toBe(409);
   expect((await call("GET", `/v1/posts/${one}`, ben.token)).json.image).toBe(image);
   expect((await call("DELETE", `/v1/posts/${one}`, ben.token)).status).toBe(404);
@@ -303,7 +326,7 @@ test("a new account works only after its email code is entered", async () => {
 test("signing up with a taken email changes nothing and tells its owner", async () => {
   const kim = await signUp("Kim");
   expect((await register("Someone", kim.email)).json.token).toBeNull();
-  expect(inbox.get(kim.email)).toContain("already has a Finno8 account");
+  expect(inbox.get(kim.email)).toContain("already has an IPO Bell account");
   expect((await call("GET", "/v1/blocks", kim.token)).status).toBe(200);
 });
 

@@ -1,5 +1,5 @@
 import { relations } from "drizzle-orm";
-import { type AnyPgColumn, boolean, index, integer, pgSchema, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, boolean, index, integer, jsonb, pgSchema, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /** Own Postgres schema: keeps these tables apart from Evaldam's and out of Supabase's public API. */
 export const finno8 = pgSchema("finno8");
@@ -64,3 +64,11 @@ export const reports = finno8.table("reports", {
   targetType: text("target_type").$type<"post" | "comment">().notNull(), targetId: uuid("target_id").notNull(), reporterId: userId("reporter_id"),
   reason: text("reason").notNull(), createdAt: created(), resolvedAt: time("resolved_at"),
 }, (t) => [primaryKey({ columns: [t.targetType, t.targetId, t.reporterId] })]);
+
+/** One row per IPO, kept as collected. The logo is a small picture, base64. */
+export const ipos = finno8.table("ipos", {
+  id: text("id").primaryKey(), data: jsonb("data").$type<{ [key: string]: unknown }>().notNull(),
+  logo: text("logo"), updatedAt: updated(),
+});
+/** When a scheduled job last started and last finished, so it runs once however often the server restarts. */
+export const jobs = finno8.table("jobs", { name: text("name").primaryKey(), startedAt: time("started_at").notNull(), doneAt: time("done_at") });

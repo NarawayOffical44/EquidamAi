@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.equidamai.bell",
+    "sha256_cert_fingerprints": ["A6:2C:D8:E7:AA:BD:85:40:4E:58:A3:7F:AD:58:96:FD:78:C4:8F:22:20:7F:72:6A:2D:1E:9D:77:22:D0:3A:83"]
+  }
+}]

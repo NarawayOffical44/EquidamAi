@@ -209,6 +209,4 @@ node_modules/
 .playwright-mcp/
 agent-tools/
 
-# Finno8 live IPO data
-/.finno8-data/
 /.clawness/

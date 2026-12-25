@@ -10,9 +10,12 @@ import type { Auth } from "./auth";
 import type { Db } from "./db";
 import { type Images, photoId } from "./images";
 import { IpoList, type IpoStore } from "./ipo-store";
+import { imageType } from "./ipo-update";
 import { blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
+/** Whether the company logo ships with the site. */
+export const siteLogo = (id: string) => existsSync(join(logoDir, `${id}.png`));
 const Id = z.object({ id: z.uuid() });
 /** The app converts every picture to a small WebP before uploading; anything else is refused. `kb` is the largest file taken. */
 const Picture = (kb: number) => z.base64().max(Math.ceil((kb * 1024) / 3) * 4).refine((s) => {
@@ -28,7 +31,7 @@ const Target = z.object({ type: z.enum(["post", "comment"]), id: z.uuid() });
 const fail = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-export async function buildApp({ ipos, community, adminKey, sealKey, logger = false }: { ipos: IpoStore; community?: { db: Db; auth: Auth; images?: Images; mail?: boolean }; adminKey?: string; sealKey?: string; logger?: boolean }) {
+export async function buildApp({ community, adminKey, sealKey, logger = false }: { community?: { db: Db; ipos: IpoStore; auth: Auth; images?: Images; mail?: boolean }; adminKey?: string; sealKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   // Mobile networks put many people behind one address, so the limits are generous.
@@ -48,6 +51,12 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   // Public half of the key used by `npm run finno8:seal`.
   app.get("/seal-key", async () => { if (!sealKey) throw fail(404, "No key"); return { key: sealKey }; });
 
+  if (!community) {
+    app.all("/*", async () => { throw fail(503, "The community is not available yet"); });
+    return app;
+  }
+  const { db, ipos, auth, images } = community;
+
   // Owner only, using the admin key: add or update IPOs, and delete one.
   app.put("/v1/admin/ipos", { onRequest: admin, bodyLimit: 10 * 1024 * 1024, schema: { body: z.object({ ipos: IpoList }) } }, async (req) => ({ saved: await ipos.save(req.body.ipos) }));
   app.delete("/v1/admin/ipos/:id", { onRequest: admin, schema: { params: z.object({ id: z.string().max(120) }) } }, async (req, reply) => {
@@ -56,11 +65,12 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     return reply.status(204).send();
   });
 
-  if (!community) {
-    app.all("/*", async () => { throw fail(503, "The community is not available yet"); });
-    return app;
-  }
-  const { db, auth, images } = community;
+  // Logos of IPOs found after the site was built. Public, like the ones that ship with it.
+  app.get("/logos/:id", { schema: { params: z.object({ id: z.string().max(120) }) } }, async (req, reply) => {
+    const bytes = Buffer.from((await ipos.logo(req.params.id)) ?? "", "base64"), type = imageType(bytes);
+    if (!type) throw fail(404, "No logo");
+    return reply.type(type).header("cache-control", "public, max-age=86400").header("x-content-type-options", "nosniff").send(bytes);
+  });
 
   const headersOf = (req: FastifyRequest) => {
     const h = new Headers();
@@ -87,7 +97,7 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   app.get("/v1/ipos", async (req, reply) => {
     const data = ipos.all();
     if (built?.from !== data) {
-      const body = JSON.stringify({ generatedAt: data.generatedAt, ipos: data.ipos.map((i) => ({ ...i, logo: existsSync(join(logoDir, `${i.id}.png`)) ? `/finno8/logos/${i.id}.png` : null })) });
+      const body = JSON.stringify({ generatedAt: data.generatedAt, ipos: data.ipos.map((i) => ({ ...i, logo: siteLogo(i.id) ? `/finno8/logos/${i.id}.png` : data.logos.has(i.id) ? `/finno8/api/logos/${i.id}` : null })) });
       built = { from: data, body, etag: digest(body).toString("hex").slice(0, 32) };
     }
     reply.header("cache-control", "private, no-cache").header("etag", `"${built.etag}"`);
@@ -176,22 +186,22 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const { id, body, topic, ipoId = null, picture } = req.body;
     if (ipoId && !ipos.has(ipoId)) throw fail(404, "IPO not found");
     const saved = async () => {
-      const [p] = await db.select({ authorId: posts.authorId, image: posts.image }).from(posts).where(eq(posts.id, id));
+      const [p] = await db.select({ authorId: posts.authorId, image: posts.image, createdAt: posts.createdAt }).from(posts).where(eq(posts.id, id));
       if (p && p.authorId !== me) throw fail(409, "Id already used");
       return p;
     };
     let image: string | null = null;
     if (picture) {
       const before = await saved();
-      if (before) return { id, image: before.image };
+      if (before) return { id, image: before.image, createdAt: before.createdAt };
       if (!images) throw fail(503, "Photos are not available right now");
       const [today] = await db.select({ n: count() }).from(posts).where(and(eq(posts.authorId, me), isNotNull(posts.image), gt(posts.createdAt, new Date(Date.now() - 86_400_000))));
       if (today && today.n >= PICTURES_A_DAY) throw fail(403, `You can post ${PICTURES_A_DAY} photos a day`);
       image = await images.save(id, picture);
     }
-    const added = await db.insert(posts).values({ id, body, topic, ipoId, image, authorId: me }).onConflictDoNothing().returning({ id: posts.id });
-    if (!added.length) image = (await saved())?.image ?? null;
-    return reply.status(added.length ? 201 : 200).send({ id, image });
+    const added = await db.insert(posts).values({ id, body, topic, ipoId, image, authorId: me }).onConflictDoNothing().returning({ image: posts.image, createdAt: posts.createdAt });
+    const kept = added[0] ?? await saved();
+    return reply.status(added.length ? 201 : 200).send({ id, image: kept?.image ?? null, createdAt: kept?.createdAt });
   });
 
   app.post("/v1/posts/:id/comments", { ...writes, schema: { params: Id, body: z.object({ id: z.uuid(), body: Body, parentId: z.uuid().nullish() }) } }, async (req, reply) => {
@@ -200,9 +210,10 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
     const { id, body, parentId = null } = req.body;
     await needPost(postId);
     if (parentId && !(await db.select({ id: comments.id }).from(comments).where(and(eq(comments.id, parentId), eq(comments.postId, postId)))).length) throw fail(400, "That reply belongs to another post");
-    const added = await db.insert(comments).values({ id, postId, parentId, body, authorId: me }).onConflictDoNothing().returning({ id: comments.id });
-    if (!added.length && !(await db.select({ id: comments.id }).from(comments).where(and(eq(comments.id, id), eq(comments.authorId, me), eq(comments.postId, postId)))).length) throw fail(409, "Id already used");
-    return reply.status(added.length ? 201 : 200).send({ id });
+    const added = await db.insert(comments).values({ id, postId, parentId, body, authorId: me }).onConflictDoNothing().returning({ createdAt: comments.createdAt });
+    const kept = added[0] ?? (await db.select({ createdAt: comments.createdAt }).from(comments).where(and(eq(comments.id, id), eq(comments.authorId, me), eq(comments.postId, postId))))[0];
+    if (!kept) throw fail(409, "Id already used");
+    return reply.status(added.length ? 201 : 200).send({ id, createdAt: kept.createdAt });
   });
 
   // Authors can delete only their own: the author is part of the query.
@@ -241,13 +252,13 @@ export async function buildApp({ ipos, community, adminKey, sealKey, logger = fa
   app.post("/v1/posts/:id/report", { ...writes, schema: { params: Id, body: Report } }, async (req, reply) => {
     const me = await member(req);
     await needPost(req.params.id);
-    await db.insert(reports).values({ targetType: "post", targetId: req.params.id, reporterId: me, reason: req.body.reason }).onConflictDoNothing();
+    await db.insert(reports).values({ targetType: "post", targetId: req.params.id, reporterId: me, reason: req.body.reason }).onConflictDoUpdate({ target: [reports.targetType, reports.targetId, reports.reporterId], set: { reason: req.body.reason } });
     return reply.status(204).send();
   });
   app.post("/v1/comments/:id/report", { ...writes, schema: { params: Id, body: Report } }, async (req, reply) => {
     const me = await member(req);
     await needComment(req.params.id);
-    await db.insert(reports).values({ targetType: "comment", targetId: req.params.id, reporterId: me, reason: req.body.reason }).onConflictDoNothing();
+    await db.insert(reports).values({ targetType: "comment", targetId: req.params.id, reporterId: me, reason: req.body.reason }).onConflictDoUpdate({ target: [reports.targetType, reports.targetId, reports.reporterId], set: { reason: req.body.reason } });
     return reply.status(204).send();
   });
 

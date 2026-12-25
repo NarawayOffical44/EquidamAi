@@ -1,12 +1,12 @@
-import { join } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { z } from "zod";
-import { buildApp } from "./app";
+import { buildApp, siteLogo } from "./app";
 import { sendEmail } from "@/lib/email/client";
 import { createAuth, type Mail } from "./auth";
 import { cloudinary } from "./images";
 import { openIpoStore } from "./ipo-store";
+import { everyTwoHours, updateIpos } from "./ipo-update";
 import envFile from "./env.sealed.json";
 import ipoFile from "./ipos.json";
 import * as schema from "./schema";
@@ -21,7 +21,7 @@ function sealedEnv(secret?: string): Record<string, string> {
 
 /** Uses the site's own email account. */
 const mail: Mail = async (to, subject, text) => {
-  const { success, error } = await sendEmail({ recipients: { to: [to] }, content: { subject, textBody: text, htmlBody: `<p style="font:16px sans-serif">${text}</p>` }, fromName: "Finno8" });
+  const { success, error } = await sendEmail({ recipients: { to: [to] }, content: { subject, textBody: text, htmlBody: `<p style="font:16px sans-serif">${text}</p>` }, fromName: "IPO Bell" });
   if (!success) throw new Error(`Finno8 email failed: ${error}`);
 };
 
@@ -30,7 +30,7 @@ async function start() {
   const env = z.object({
     FINNO8_DATABASE_URL: z.string().min(1).optional(), FINNO8_AUTH_SECRET: z.string().min(32).optional(), FINNO8_ADMIN_KEY: z.string().min(32).optional(),
     FINNO8_CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_KEY: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_SECRET: z.string().min(1).optional(),
-    FINNO8_DATA_DIR: z.string().min(1).default(".finno8-data"), NEXT_PUBLIC_SITE_URL: z.url().default("https://equidamai.com"),
+    NEXT_PUBLIC_SITE_URL: z.url().default("https://equidamai.com"),
   }).refine((e) => !e.FINNO8_DATABASE_URL || e.FINNO8_AUTH_SECRET, "FINNO8_AUTH_SECRET is needed with FINNO8_DATABASE_URL").parse({ ...sealedEnv(serverSecret), ...process.env });
   const { FINNO8_CLOUDINARY_CLOUD_NAME: cloud, FINNO8_CLOUDINARY_API_KEY: key, FINNO8_CLOUDINARY_API_SECRET: secret } = env;
   const images = cloud && key && secret ? cloudinary({ cloud, key, secret }) : undefined;
@@ -39,21 +39,29 @@ async function start() {
   if (env.FINNO8_DATABASE_URL && env.FINNO8_AUTH_SECRET) {
     // prepare: false also works behind Supabase's connection pooler.
     const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 10, connect_timeout: 10 }), { schema });
-    community = { db, auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }, images, canMail ? mail : undefined), images, mail: canMail };
+    community = { db, ipos: await openIpoStore(db, ipoFile), auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }, images, canMail ? mail : undefined), images, mail: canMail };
   }
-  const ipos = await openIpoStore(join(env.FINNO8_DATA_DIR, "ipos.json"), ipoFile);
-  const app = await buildApp({ ipos, community, adminKey: env.FINNO8_ADMIN_KEY, sealKey: serverSecret && publicKeyFor(serverSecret) });
+  const app = await buildApp({ community, adminKey: env.FINNO8_ADMIN_KEY, sealKey: serverSecret && publicKeyFor(serverSecret) });
   await app.ready();
   if (community) {
-    const { db } = community;
+    const { db, ipos } = community;
     const clean = () => removeExpired({ ipos, db, images }).then((ids) => { if (ids.length) console.info("finno8_expired_ipos_deleted", ids); })
       .catch((e) => console.error("finno8_cleanup_failed", e));
     void clean();
     setInterval(clean, 24 * 60 * 60 * 1000).unref();
+    if (process.env.NODE_ENV === "production") {
+      const update = () => everyTwoHours(db, "ipos", () => updateIpos({ ipos, hasLogo: siteLogo })).then((done) => { if (done) console.info("finno8_ipos_updated", done); })
+        .catch((e) => console.error("finno8_ipo_update_failed", e));
+      void update();
+      setInterval(update, 10 * 60 * 1000).unref();
+    }
   }
-  return app;
+  return { app, community };
 }
 
 // One per server process, started by the first request. A failed start is retried on the next one.
 const shared = globalThis as { finno8?: ReturnType<typeof start> };
-export const getFinno8 = () => (shared.finno8 ??= start().catch((e) => { shared.finno8 = undefined; throw e; }));
+const started = () => (shared.finno8 ??= start().catch((e) => { shared.finno8 = undefined; throw e; }));
+export const getFinno8 = async () => (await started()).app;
+/** The data behind the share pages. Undefined on a server without a database. */
+export const getCommunity = async () => (await started()).community;

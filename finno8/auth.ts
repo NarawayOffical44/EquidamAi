@@ -27,7 +27,7 @@ export const createAuth = (db: Db, o: { secret: string; baseURL: string }, image
   emailAndPassword: {
     enabled: true, minPasswordLength: 8, requireEmailVerification: !!mail, revokeSessionsOnPasswordReset: true,
     // The app is told the same thing either way, so nobody can find out who has an account.
-    onExistingUserSignUp: async ({ user }) => mail?.(user.email, "You already have a Finno8 account", "This email already has a Finno8 account. Open the app and log in, or tap Forgot password to set a new one."),
+    onExistingUserSignUp: async ({ user }) => mail?.(user.email, "You already have an IPO Bell account", "This email already has an IPO Bell account. Open the app and log in, or tap Forgot password to set a new one."),
   },
   emailVerification: { sendOnSignUp: !!mail, sendOnSignIn: !!mail, autoSignInAfterVerification: true },
   // Stays signed in for six months, counted from the last day the app was used.
@@ -51,7 +51,7 @@ export const createAuth = (db: Db, o: { secret: string; baseURL: string }, image
     overrideDefaultEmailVerification: true, disableSignUp: true, storeOTP: "hashed", expiresIn: CODE_MINUTES * 60, allowedAttempts: 5,
     sendVerificationOTP: async ({ email, otp, type }) => {
       if (!mail) throw new APIError("SERVICE_UNAVAILABLE", { message: "Email is not available right now" });
-      await mail(email, `${otp} is your Finno8 code`, `${otp} is your code to ${type === "forget-password" ? "reset your Finno8 password" : "confirm your email on Finno8"}. It works for ${CODE_MINUTES} minutes. If you did not ask for it, ignore this email.`);
+      await mail(email, `${otp} is your IPO Bell code`, `${otp} is your code to ${type === "forget-password" ? "reset your IPO Bell password" : "confirm your email on IPO Bell"}. It works for ${CODE_MINUTES} minutes. If you did not ask for it, ignore this email.`);
     },
   })],
   telemetry: { enabled: false },

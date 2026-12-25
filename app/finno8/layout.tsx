@@ -25,7 +25,7 @@ export default function Finno8Layout({ children }: { children: React.ReactNode }
       <footer className="border-t border-gray-200">
         <div className="mx-auto flex max-w-5xl flex-wrap gap-x-6 gap-y-3 px-4 py-8 text-sm text-gray-600 sm:px-6">
           {links.map(([label, href]) => <Link key={href} href={href} className="hover:text-gray-900">{label}</Link>)}
-          <a href="mailto:hello@equidamai.com" className="hover:text-gray-900">hello@equidamai.com</a>
+          <a href="mailto:keshav@equidamai.com" className="hover:text-gray-900">keshav@equidamai.com</a>
           <span className="sm:ml-auto">IPO Bell is a product of <Link href="/" className="underline">Evaldam AI</Link></span>
         </div>
       </footer>

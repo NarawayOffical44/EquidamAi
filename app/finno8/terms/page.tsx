@@ -22,7 +22,7 @@ export default function Page() {
     ]],
     ["IPO information", [
       "IPO details such as dates, prices, lot sizes, subscription figures and financials are provided for general information. They can change without notice, and may be delayed or contain errors.",
-      "Always check the offer document, the stock exchange or the registrar before you act. If you see a mistake, write to hello@equidamai.com.",
+      "Always check the offer document, the stock exchange or the registrar before you act. If you see a mistake, write to keshav@equidamai.com.",
     ]],
     ["Allotment checks", [
       "The allotment check opens the page of KFin Technologies Limited (KFintech), for IPOs where KFintech is the registrar. The result comes from KFintech, not from us. We cannot change it, and we do not promise that the page will always be available.",
@@ -49,10 +49,10 @@ export default function Page() {
     ]],
     ["Moderation and reports", [
       "Posts are written by users, and we do not check them before they appear. They are the opinions of their authors, not ours.",
-      "You can report a post, comment or person, and block people, inside the app. We may remove content, or limit or close accounts, that break these terms, the Community Rules or the law. To question a decision, write to hello@equidamai.com.",
+      "You can report a post, comment or person, and block people, inside the app. We may remove content, or limit or close accounts, that break these terms, the Community Rules or the law. To question a decision, write to keshav@equidamai.com.",
     ]],
     ["Copyright and complaints", [
-      "If content in IPO Bell breaks the law or your rights, write to hello@equidamai.com with the subject \"Grievance\". Tell us where the content is, what is wrong with it, and how to reach you. We will acknowledge and act on complaints within the time set by Indian law.",
+      "If content in IPO Bell breaks the law or your rights, write to keshav@equidamai.com with the subject \"Grievance\". Tell us where the content is, what is wrong with it, and how to reach you. We will acknowledge and act on complaints within the time set by Indian law.",
     ]],
     ["Names, logos and our content", [
       "Company names and logos belong to their owners. They are used only to identify each IPO, and do not mean that the company endorses IPO Bell.",
@@ -82,7 +82,7 @@ export default function Page() {
       "If one part of these terms cannot be enforced, the rest still applies.",
     ]],
     ["Contact", [
-      "Evaldam AI, operator of IPO Bell. Email: hello@equidamai.com",
+      "Evaldam AI, operator of IPO Bell. Email: keshav@equidamai.com",
     ]],
   ]} />;
 }

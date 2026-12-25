@@ -21,7 +21,7 @@ export default function Page() {
     ]],
     ["Child safety", [
       "We do not allow any content or behaviour that sexually exploits, abuses or endangers children. We remove it, close the account and report it to the authorities as the law requires.",
-      "Report it in the app at once, or write to hello@equidamai.com with the subject \"Child safety\".",
+      "Report it in the app at once, or write to keshav@equidamai.com with the subject \"Child safety\".",
     ]],
     ["No sexual, violent or dangerous content", [
       "No nudity or sexual content, graphic violence, support for terrorism, or encouragement of self-harm or crime.",
@@ -34,11 +34,11 @@ export default function Page() {
     ]],
     ["Report and block", [
       "Open the menu on any post or comment to report it, report the person who wrote it, or block them. The person is not told who reported them.",
-      "You can also write to hello@equidamai.com.",
+      "You can also write to keshav@equidamai.com.",
     ]],
     ["What happens next", [
       "We review reports and remove content that breaks these rules. Repeated or serious breaches can limit or close an account.",
-      "If you think we made a mistake, write to hello@equidamai.com and explain why.",
+      "If you think we made a mistake, write to keshav@equidamai.com and explain why.",
     ]],
   ]} />;
 }

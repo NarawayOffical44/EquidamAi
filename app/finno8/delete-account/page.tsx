@@ -10,7 +10,7 @@ export default function Page() {
       "2. Tap Delete account, enter your password and confirm.",
     ]],
     ["Without the app", [
-      "Email hello@equidamai.com from the address on your account, with the subject \"Delete my IPO Bell account\". We may ask you to confirm that the account is yours.",
+      "Email keshav@equidamai.com from the address on your account, with the subject \"Delete my IPO Bell account\". We may ask you to confirm that the account is yours.",
     ]],
     ["What is deleted", [
       "Your profile, photo, email address, password, posts, pictures, comments, votes, blocks and reports.",
@@ -20,7 +20,7 @@ export default function Page() {
       "Copies in backups for a limited time, and records we must keep by law. Replies other people wrote remain, without your comment.",
     ]],
     ["Delete only some data", [
-      "You can delete a single post or comment in the app without closing your account. You can also send its text to hello@equidamai.com.",
+      "You can delete a single post or comment in the app without closing your account. You can also send its text to keshav@equidamai.com.",
     ]],
     ["About this page", [
       "IPO Bell is operated by Evaldam AI.",

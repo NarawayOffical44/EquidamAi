@@ -71,4 +71,6 @@ export const ipos = finno8.table("ipos", {
   logo: text("logo"), updatedAt: updated(),
 });
 /** When a scheduled job last started and last finished, so it runs once however often the server restarts. */
+/** Phones that get a notification when someone comments on the person's post or replies to them. A phone belongs to whoever signed in on it last. */
+export const pushTokens = finno8.table("push_tokens", { token: text("token").primaryKey(), userId: userId(), updatedAt: updated() }, (t) => [index().on(t.userId)]);
 export const jobs = finno8.table("jobs", { name: text("name").primaryKey(), startedAt: time("started_at").notNull(), doneAt: time("done_at") });

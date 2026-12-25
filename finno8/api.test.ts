@@ -20,6 +20,10 @@ const WEBP = Buffer.from("RIFF\x24\0\0\0WEBPVP8 ", "latin1").toString("base64");
 /** Stands in for Cloudinary. */
 const pictures = new Map<string, string>();
 const images = { save: async (id: string, webp: string) => { pictures.set(id, webp); return `https://res.cloudinary.com/demo/image/upload/ipo/${id}.webp`; }, remove: async (id: string) => { pictures.delete(id); } };
+/** Stands in for Firebase: keeps what would be sent, and calls the phones in `gone` uninstalled. */
+const pushed: { token: string; data: Record<string, string> }[] = [];
+const gone = new Set<string>();
+const push = async (m: typeof pushed) => { pushed.push(...m); return m.filter((x) => gone.has(x.token)).map((x) => x.token); };
 let db: ReturnType<typeof newDb>;
 const newDb = () => drizzle(new PGlite(), { schema });
 let ipos: Awaited<ReturnType<typeof openIpoStore>>;
@@ -55,7 +59,7 @@ beforeAll(async () => {
   db = newDb();
   await migrate(db, { migrationsFolder });
   ipos = await openIpoStore(db, ipoFile);
-  app = await buildApp({ community: { db, ipos, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images, async (to, _subject, text) => { inbox.set(to, text); }), images }, adminKey });
+  app = await buildApp({ community: { db, ipos, auth: createAuth(db, { secret: "s".repeat(32), baseURL: "http://localhost:3000" }, images, async (to, _subject, text) => { inbox.set(to, text); }), images, push }, adminKey });
   [asha, ben] = [await signUp("Asha"), await signUp("Ben")];
 }, 60_000);
 
@@ -383,4 +387,45 @@ test("an expired IPO is deleted with its conversations and photos, and nothing e
   expect(JSON.stringify(left)).not.toMatch(new RegExp(`${old}|${reply}`));
   for (const id of [kept, feed]) expect((await call("GET", `/v1/posts/${id}`)).status).toBe(200);
   expect(await removeExpired({ ipos: only, db, images, ...at })).toEqual([]);
+});
+
+test("the post's author and the person replied to get a notification, the writer does not", async () => {
+  const [bens, ashas] = ["ben-phone-".padEnd(30, "b"), "asha-phone-".padEnd(30, "a")];
+  expect((await call("PUT", "/v1/me/push-token", ben.token, { token: bens })).status).toBe(204);
+  expect((await call("PUT", "/v1/me/push-token", asha.token, { token: ashas })).status).toBe(204);
+  const post = await newPost(ben.token);
+  pushed.length = 0;
+  const first = randomUUID();
+  await call("POST", `/v1/posts/${post}/comments`, asha.token, { id: first, body: "Applying for two lots" });
+  expect(pushed).toEqual([{ token: bens, data: { postId: post, title: "Asha commented on your post", body: "Applying for two lots" } }]);
+  pushed.length = 0;
+  await call("POST", `/v1/posts/${post}/comments`, ben.token, { id: randomUUID(), body: "Same", parentId: first });
+  expect(pushed.map((m) => [m.token, m.data.title])).toEqual([[ashas, "Ben replied to you"]]);
+  // A retried upload sends nothing twice.
+  pushed.length = 0;
+  await call("POST", `/v1/posts/${post}/comments`, asha.token, { id: first, body: "Applying for two lots" });
+  expect(pushed).toEqual([]);
+  // Signing out on a phone stops them; an uninstalled app's phone is forgotten.
+  expect((await call("POST", "/v1/me/push-token/remove", asha.token, { token: ashas })).status).toBe(204);
+  gone.add(bens);
+  await call("POST", `/v1/posts/${post}/comments`, asha.token, { id: randomUUID(), body: "Again" });
+  expect((await db.select().from(schema.pushTokens)).filter((t) => [bens, ashas].includes(t.token))).toEqual([]);
+});
+
+test("someone who blocked the writer gets no notification", async () => {
+  const carl = await signUp("Carl"), token = "carl-phone-".padEnd(30, "c");
+  await call("PUT", "/v1/me/push-token", carl.token, { token });
+  const post = await newPost(carl.token);
+  await call("PUT", `/v1/blocks/${asha.id}`, carl.token);
+  pushed.length = 0;
+  await call("POST", `/v1/posts/${post}/comments`, asha.token, { id: randomUUID(), body: "Hi" });
+  expect(pushed).toEqual([]);
+});
+
+test("Google sign-in takes only a token Google signed for this app", async () => {
+  const forged = [{ alg: "RS256", kid: "x" }, { aud: "489980732162-f18nckpe3oenffuhh62f4u9vadvqfrql.apps.googleusercontent.com", email: "x@example.com" }]
+    .map((p) => Buffer.from(JSON.stringify(p)).toString("base64url")).join(".") + ".c2ln";
+  const r = await call("POST", "/auth/sign-in/social", undefined, { provider: "google", idToken: { token: forged } });
+  expect(r.status).toBe(401);
+  expect(r.json.token).toBeUndefined();
 });

@@ -11,6 +11,7 @@ import envFile from "./env.sealed.json";
 import ipoFile from "./ipos.json";
 import * as schema from "./schema";
 import { open, publicKeyFor } from "./sealed-env";
+import { firebaseSend } from "./push";
 import { removeExpired } from "./window";
 
 /** Settings from env.sealed.json. A server that cannot open them runs without the community instead of failing. */
@@ -30,6 +31,7 @@ async function start() {
   const env = z.object({
     FINNO8_DATABASE_URL: z.string().min(1).optional(), FINNO8_AUTH_SECRET: z.string().min(32).optional(), FINNO8_ADMIN_KEY: z.string().min(32).optional(),
     FINNO8_CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_KEY: z.string().min(1).optional(), FINNO8_CLOUDINARY_API_SECRET: z.string().min(1).optional(),
+    FINNO8_FIREBASE_SERVICE_ACCOUNT: z.string().min(1).optional(),
     NEXT_PUBLIC_SITE_URL: z.url().default("https://equidamai.com"),
   }).refine((e) => !e.FINNO8_DATABASE_URL || e.FINNO8_AUTH_SECRET, "FINNO8_AUTH_SECRET is needed with FINNO8_DATABASE_URL").parse({ ...sealedEnv(serverSecret), ...process.env });
   const { FINNO8_CLOUDINARY_CLOUD_NAME: cloud, FINNO8_CLOUDINARY_API_KEY: key, FINNO8_CLOUDINARY_API_SECRET: secret } = env;
@@ -39,7 +41,7 @@ async function start() {
   if (env.FINNO8_DATABASE_URL && env.FINNO8_AUTH_SECRET) {
     // prepare: false also works behind Supabase's connection pooler.
     const db = drizzle(postgres(env.FINNO8_DATABASE_URL, { prepare: false, max: 10, connect_timeout: 10 }), { schema });
-    community = { db, ipos: await openIpoStore(db, ipoFile), auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }, images, canMail ? mail : undefined), images, mail: canMail };
+    community = { db, ipos: await openIpoStore(db, ipoFile), auth: createAuth(db, { secret: env.FINNO8_AUTH_SECRET, baseURL: env.NEXT_PUBLIC_SITE_URL }, images, canMail ? mail : undefined), images, mail: canMail, push: env.FINNO8_FIREBASE_SERVICE_ACCOUNT ? firebaseSend(env.FINNO8_FIREBASE_SERVICE_ACCOUNT) : undefined };
   }
   const app = await buildApp({ community, adminKey: env.FINNO8_ADMIN_KEY, sealKey: serverSecret && publicKeyFor(serverSecret) });
   await app.ready();

@@ -5,7 +5,7 @@ import { seal } from "./sealed-env";
 
 async function main() {
   const settings = z.object({ FINNO8_DATABASE_URL: z.string().min(1), FINNO8_AUTH_SECRET: z.string().min(32), FINNO8_ADMIN_KEY: z.string().min(32),
-    FINNO8_CLOUDINARY_CLOUD_NAME: z.string().min(1), FINNO8_CLOUDINARY_API_KEY: z.string().min(1), FINNO8_CLOUDINARY_API_SECRET: z.string().min(1) }).parse(process.env);
+    FINNO8_CLOUDINARY_CLOUD_NAME: z.string().min(1), FINNO8_CLOUDINARY_API_KEY: z.string().min(1), FINNO8_CLOUDINARY_API_SECRET: z.string().min(1), FINNO8_FIREBASE_SERVICE_ACCOUNT: z.string().min(1).optional() }).parse(process.env);
   // Only the server's public key is downloaded; no setting is sent anywhere.
   const res = await fetch("https://equidamai.com/finno8/api/seal-key");
   if (!res.ok) throw new Error(`The live server gave no key (${res.status}). Wait for the deploy to finish, then run this again.`);

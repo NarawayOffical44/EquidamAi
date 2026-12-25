@@ -11,7 +11,8 @@ import type { Db } from "./db";
 import { type Images, photoId } from "./images";
 import { IpoList, type IpoStore } from "./ipo-store";
 import { imageType } from "./ipo-update";
-import { blocks, comments, commentVotes, posts, postVotes, reports, user } from "./schema";
+import { notifyComment, type Send } from "./push";
+import { blocks, comments, commentVotes, posts, postVotes, pushTokens, reports, user } from "./schema";
 
 const logoDir = join(process.cwd(), "public/finno8/logos");
 /** Whether the company logo ships with the site. */
@@ -31,7 +32,7 @@ const Target = z.object({ type: z.enum(["post", "comment"]), id: z.uuid() });
 const fail = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-export async function buildApp({ community, adminKey, sealKey, logger = false }: { community?: { db: Db; ipos: IpoStore; auth: Auth; images?: Images; mail?: boolean }; adminKey?: string; sealKey?: string; logger?: boolean }) {
+export async function buildApp({ community, adminKey, sealKey, logger = false }: { community?: { db: Db; ipos: IpoStore; auth: Auth; images?: Images; mail?: boolean; push?: Send }; adminKey?: string; sealKey?: string; logger?: boolean }) {
   const app = Fastify({ logger, bodyLimit: 256 * 1024 }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   // Mobile networks put many people behind one address, so the limits are generous.
@@ -213,6 +214,8 @@ export async function buildApp({ community, adminKey, sealKey, logger = false }:
     const added = await db.insert(comments).values({ id, postId, parentId, body, authorId: me }).onConflictDoNothing().returning({ createdAt: comments.createdAt });
     const kept = added[0] ?? (await db.select({ createdAt: comments.createdAt }).from(comments).where(and(eq(comments.id, id), eq(comments.authorId, me), eq(comments.postId, postId))))[0];
     if (!kept) throw fail(409, "Id already used");
+    // Awaited, so a serverless host cannot stop before it goes out. A failed notification never fails the comment.
+    if (added.length && community.push) await notifyComment(db, community.push, { postId, parentId, by: me, body }).catch((e) => req.log.error(e, "finno8_push_failed"));
     return reply.status(added.length ? 201 : 200).send({ id, createdAt: kept.createdAt });
   });
 
@@ -276,6 +279,17 @@ export async function buildApp({ community, adminKey, sealKey, logger = false }:
     const image = await images.save(randomUUID(), req.body.picture);
     await setPhoto(me, image);
     return { image };
+  });
+  const PushToken = z.object({ token: z.string().min(20).max(4096) });
+  app.put("/v1/me/push-token", { ...writes, schema: { body: PushToken } }, async (req, reply) => {
+    const me = await member(req);
+    await db.insert(pushTokens).values({ token: req.body.token, userId: me }).onConflictDoUpdate({ target: pushTokens.token, set: { userId: me, updatedAt: new Date() } });
+    return reply.status(204).send();
+  });
+  // Called before signing out, so the next person on this phone gets none of these.
+  app.post("/v1/me/push-token/remove", { schema: { body: PushToken } }, async (req, reply) => {
+    await db.delete(pushTokens).where(and(eq(pushTokens.token, req.body.token), eq(pushTokens.userId, await member(req))));
+    return reply.status(204).send();
   });
   app.delete("/v1/me/avatar", async (req, reply) => {
     await setPhoto(await member(req), null);
